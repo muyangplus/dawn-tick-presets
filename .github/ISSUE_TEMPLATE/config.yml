@@ -1,7 +1,7 @@
 blank_issues_enabled: true
 contact_links:
-  - name: 贡献作息 / 适配代码（看 README 的贡献流程）
-    url: https://github.com/muyangplus/dawn-tick-presets/blob/main/README.md#能贡献什么
+  - name: 贡献作息 / 解析器（看贡献指南）
+    url: https://github.com/muyangplus/dawn-tick-presets/blob/main/CONTRIBUTING.md
     about: 想直接提 school.json / system.json / parse.js + 夹具的 PR？先读贡献流程、校验规则与解析器契约。
   - name: 解析器接口契约（写 parse.js 必读）
     url: https://github.com/muyangplus/dawn-tick-presets/blob/main/sandbox/adapter-contract.md

@@ -8,7 +8,7 @@ body:
       value: |
         ### 提交前请先确认三件事
 
-        1. **这所学校是否已经适配**：看 [README · 能贡献什么](https://github.com/muyangplus/dawn-tick-presets/blob/main/README.md#能贡献什么)
+        1. **这所学校是否已经适配**：看 [已有学校目录](https://github.com/muyangplus/dawn-tick-presets/tree/main/presets/schools)
            （已适配的学校在 `presets/schools/<school-id>/school.json` 里有真实作息数据），
            或在晓刻「学校查找」页直接搜校名 / 别名。找到了就不用提这个 issue。
         2. **请勿粘贴账号密码**，也不要上传含个人信息的截图（学号、姓名、身份证号、Cookie、真实个人课表）。
