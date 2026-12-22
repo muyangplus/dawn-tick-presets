@@ -31,7 +31,7 @@ import { existsSync, statSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
-/** 沙箱硬限制（也会写进 README 与校验报告）。 */
+/** 沙箱硬限制（也会写进校验报告）。 */
 export const SANDBOX_LIMITS = {
   timeoutMs: 5000,
   maxOldSpaceSizeMb: 64,

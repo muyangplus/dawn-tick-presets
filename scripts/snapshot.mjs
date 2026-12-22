@@ -23,7 +23,7 @@
  * - `sources.timetables[].path` 是**符号路径**（历史契约）：**恒为**
  *   `presets/schools/<校目录>/timetable.json`；`sha256` 是**原始作息 JSON 文本**的哈希。
  *   合并进 school.json 时 timetable 的值**逐字节**保留（只整体缩进一层），
- *   哈希与合并前完全一致（见 schema/snapshot.schema.json 与 README）。
+ *   哈希与合并前完全一致（见 schema/snapshot.schema.json 与 docs/snapshot.md）。
  * - `sources.systems[].path` 同样是历史契约里的**符号路径** `presets/systems/<id>/system.json`，
  *   `sha256` 是 system.json 按旧扁平结构（lib/legacy.mjs）编译出的文本哈希。
  * - `sources.adapters`：系统解析器键名 `<系统id>.js`，学校解析器键名 `<学校id>.js`
