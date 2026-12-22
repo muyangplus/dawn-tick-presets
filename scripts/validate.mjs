@@ -2,9 +2,9 @@
 /**
  * validate.mjs —— 仓库全量校验（CI 必跑）
  *
- * 检查项（合并结构：school.json / system.json + 唯一产物 snapshot）：
+ * 检查项（合并结构：school.json / system.json / holidays/<年份>.json + 唯一产物 snapshot）：
  *   A. JSON Schema 校验（scripts/lib/schema.mjs，零依赖子集校验器）
- *   B. 语义校验（作息时间、系统字段与正则合法性、学校覆盖语义）
+ *   B. 语义校验（作息时间、放假日期、系统字段与正则合法性、学校覆盖语义）
  *   C. 跨文件一致性（schools → systems 引用、快照内嵌 index 与实际目录一致、快照可复现）
  *   D. 夹具硬规则（学校级/系统级只要有 parse.js，同目录 fixtures/ 就必须非空）
  *   E. 安全扫描（**学校级与系统级** parse.js 的静态禁用检测 + 受限沙箱冒烟）
@@ -757,13 +757,96 @@ export function checkSystems(root, report) {
 }
 
 /* ------------------------------------------------------------------ */
+/* A/B：年度放假安排                                                    */
+/* ------------------------------------------------------------------ */
+
+const DAY_MS = 86_400_000;
+
+/** `YYYY-MM-DD` → UTC 毫秒；不是真实存在的日期返回 undefined。 */
+function dateToMs(text) {
+  const at = Date.parse(`${text}T00:00:00Z`);
+  return Number.isNaN(at) || new Date(at).toISOString().slice(0, 10) !== text ? undefined : at;
+}
+
+/**
+ * 校验 presets/holidays/<年份>.json：日期真实存在、区间先后正确、互不重叠，调休上班日落在周末。
+ * 元旦假期可能从上一年 12 月开始，所以允许上一年 12 月的日期。
+ */
+export function checkHolidays(root, report) {
+  const section = report.section('A/B. 放假安排（presets/holidays/<年份>.json）');
+  const dir = join(root, 'presets', 'holidays');
+  const files = existsSync(dir) ? listFiles(dir) : [];
+  if (files.length === 0) {
+    section.info('没有放假安排');
+    return [];
+  }
+  const schema = loadSchema(root, report, section, 'holidays');
+  if (schema === undefined) return [];
+  const docs = [];
+  for (const file of files) {
+    const name = rel(root, file);
+    let doc;
+    try {
+      doc = readJson(file);
+    } catch (error) {
+      section.fail(`${name} 解析失败（${error.message}）`);
+      continue;
+    }
+    const schemaErrors = validateSchema(doc, schema);
+    if (schemaErrors.length > 0) {
+      for (const error of schemaErrors) section.fail(`${name} Schema：${error.path} ${error.message}`);
+      continue;
+    }
+
+    const problems = [];
+    if (basename(file) !== `${doc.year}.json`) problems.push(`文件名应为 ${doc.year}.json`);
+    const seen = new Set();
+    const claim = (at) => {
+      const date = new Date(at).toISOString().slice(0, 10);
+      if (seen.has(date)) problems.push(`${date} 重复出现`);
+      seen.add(date);
+    };
+    const inYear = (date) => date.startsWith(`${doc.year}-`) || date.startsWith(`${doc.year - 1}-12-`);
+    const parse = (date) => {
+      const at = dateToMs(date);
+      if (at === undefined) problems.push(`${date} 不是有效日期`);
+      else if (!inYear(date)) problems.push(`${date} 不属于 ${doc.year} 年`);
+      else return at;
+      return undefined;
+    };
+    for (const item of doc.holidays) {
+      const from = parse(item.from);
+      const to = parse(item.to);
+      if (from === undefined || to === undefined) continue;
+      if (to < from) problems.push(`${item.name} 的 to 早于 from（${item.from} ~ ${item.to}）`);
+      for (let at = from; at <= to; at += DAY_MS) claim(at);
+    }
+    for (const item of doc.workdays) {
+      const at = parse(item.date);
+      if (at === undefined) continue;
+      const day = new Date(at).getUTCDay();
+      if (day !== 0 && day !== 6) problems.push(`调休上班日 ${item.date} 不是周末`);
+      claim(at);
+    }
+
+    if (problems.length > 0) {
+      for (const problem of problems) section.fail(`${name}：${problem}`);
+    } else {
+      section.ok(`${name}：放假 ${doc.holidays.length} 段、调休上班 ${doc.workdays.length} 天`);
+    }
+    docs.push(doc);
+  }
+  return docs;
+}
+
+/* ------------------------------------------------------------------ */
 /* A：一致性用例                                                        */
 /* ------------------------------------------------------------------ */
 
 /**
  * 一致性用例的内联 JSON Schema（原 schema/system-fixture.schema.json）。
  *
- * schema/ 已从 7 个收敛到 3 个（school / system / snapshot），用例形状随校验器一起版本化，
+ * schema/ 只放数据文件的结构（school / system / holidays / snapshot），用例形状随校验器一起版本化，
  * 改用例形状 = 改校验器，评审时看同一个文件即可。
  */
 export const FIXTURE_CASE_SCHEMA = {
@@ -1420,6 +1503,7 @@ export async function main(argv = process.argv.slice(2)) {
 
   const schools = checkTimetables(root, report);
   const systems = checkSystems(root, report);
+  checkHolidays(root, report);
   const cases = checkConformance(root, report);
   const adapterFiles = checkAdapters(root, report, systems, schools);
   checkParserPriority(report, systems, schools);

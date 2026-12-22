@@ -120,6 +120,14 @@ export function readSystems(root) {
   return listDirs(join(root, 'presets', 'systems')).map((id) => readSystem(root, id));
 }
 
+/** 读取全部年度放假安排（按文件名即年份升序）。 */
+export function readHolidays(root) {
+  const dir = join(root, 'presets', 'holidays');
+  return listFiles(dir)
+    .filter((name) => name.endsWith('.json'))
+    .map((name) => ({ name, path: repoRel(root, join(dir, name)), doc: readJson(join(dir, name)) }));
+}
+
 /**
  * 学校的**有效** system 引用：合并后 school.json 顶层只有一个 `system` 键，
  * 语义是「该校实际使用的教务系统 id」（等价于原 meta.system，覆盖了原 config.system）。
