@@ -9,6 +9,7 @@
  *     sources: {
  *       timetables: [{id,path,sha256, name,source?,periods}],
  *       systems: [{id,path,sha256, name,entryPath,hint,detect}],
+ *       holidays: [{year,source,holidays,workdays}],
  *       adapters: {name: sha256}
  *     },
  *     index: { _generated, version, schemaVersion, generatedAt, schools: [...], systems: [...] },
@@ -46,7 +47,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { compileSystemConfig, compileSystemConfigText } from './lib/legacy.mjs';
-import { SCHOOL_SYSTEM_IDS, buildIndex, readSchools, readSystems, repoRel } from './lib/repo.mjs';
+import { SCHOOL_SYSTEM_IDS, buildIndex, readHolidays, readSchools, readSystems, repoRel } from './lib/repo.mjs';
 
 /** 对字符串做 sha256，返回 "sha256:<hex>"。 */
 export function sha256(text) {
@@ -190,7 +191,7 @@ export function compileSystems(root) {
  * 构建快照的 `sources`。
  * @returns {{ sources: object, adapters: Array<{name: string, sha256: string, kind: string, path: string}> }}
  */
-export function buildSources({ schools, systems }) {
+export function buildSources({ schools, systems, holidays = [] }) {
   const timetables = sortById(
     schools.map((school) => ({
       id: school.doc.timetable.id,
@@ -236,7 +237,12 @@ export function buildSources({ schools, systems }) {
   for (const key of Object.keys(adapters).sort()) sortedAdapters[key] = adapters[key];
 
   return {
-    sources: { timetables, systems: systemSources, adapters: sortedAdapters },
+    sources: {
+      timetables,
+      systems: systemSources,
+      holidays: holidays.map((item) => item.doc),
+      adapters: sortedAdapters,
+    },
     adapterDetails: sortById(adapterDetails.map((item) => ({ id: item.name, ...item }))),
   };
 }
@@ -246,7 +252,7 @@ export function buildSnapshot({ root, generatedAt }) {
   const versionData = readVersion(root);
   const schools = compileSchools(root);
   const systems = compileSystems(root);
-  const { sources, adapterDetails } = buildSources({ schools, systems });
+  const { sources, adapterDetails } = buildSources({ schools, systems, holidays: readHolidays(root) });
   const index = buildIndex({ schools, systems, versionData, generatedAt });
   const unsigned = {
     version: versionData.version,
@@ -301,6 +307,7 @@ export function main(argv = process.argv.slice(2)) {
   process.stdout.write(`  生成时间：${snapshot.generatedAt}（--at ＞ SOURCE_DATE_EPOCH ＞ version.json）\n`);
   process.stdout.write(`  作息表：${snapshot.sources.timetables.length} 个 → ${snapshot.sources.timetables.map((item) => item.id).join(', ')}\n`);
   process.stdout.write(`  教务系统：${snapshot.sources.systems.length} 个 → ${snapshot.sources.systems.map((item) => item.id).join(', ')}\n`);
+  process.stdout.write(`  放假安排：${snapshot.sources.holidays.map((item) => item.year).join(', ') || '无'}\n`);
   process.stdout.write(`  适配器：${adapterDetails.map((item) => `${item.name}(${item.kind})`).join(', ') || '无'}\n`);
   process.stdout.write(`  内嵌索引：${index.schools.length} 学校 / ${index.systems.length} 系统（_generated: true）\n`);
   process.stdout.write(`  hash 计算范围：去掉 hash 的整个快照，含 sources 与 index\n`);

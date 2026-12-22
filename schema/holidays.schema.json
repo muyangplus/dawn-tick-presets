@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dawn-tick.dev/schema/holidays.schema.json",
+  "title": "DawnTick 年度放假安排（presets/holidays/<年份>.json）",
+  "description": "国务院办公厅公布的全国统一放假与调休上班日，每年一个文件。日期先后、重叠与年份范围由 scripts/validate.mjs 检查。",
+  "type": "object",
+  "required": ["year", "source", "holidays", "workdays"],
+  "additionalProperties": false,
+  "properties": {
+    "year": { "type": "integer", "minimum": 2000, "maximum": 2999, "description": "与文件名一致。" },
+    "source": { "type": "string", "minLength": 1, "description": "通知标题与文号。" },
+    "holidays": {
+      "type": "array",
+      "minItems": 1,
+      "description": "放假区间，首尾两天都放假。",
+      "items": {
+        "type": "object",
+        "required": ["name", "from", "to"],
+        "additionalProperties": false,
+        "properties": {
+          "name": { "type": "string", "minLength": 1 },
+          "from": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+          "to": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" }
+        }
+      }
+    },
+    "workdays": {
+      "type": "array",
+      "description": "调休上班的周末；没有时写空数组。",
+      "items": {
+        "type": "object",
+        "required": ["date", "name"],
+        "additionalProperties": false,
+        "properties": {
+          "date": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+          "name": { "type": "string", "minLength": 1 }
+        }
+      }
+    }
+  }
+}

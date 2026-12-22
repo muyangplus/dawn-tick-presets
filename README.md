@@ -1,6 +1,6 @@
 # DawnTick Presets · 晓刻预设仓库
 
-[晓刻 DawnTick](https://github.com/muyangplus/dawn-tick) 使用的学校作息、教务系统配置与课表页面解析器。
+[晓刻 DawnTick](https://github.com/muyangplus/dawn-tick) 使用的学校作息、教务系统配置、法定放假安排与课表页面解析器。
 
 新学校在这里提交即可接入，不需要改主仓库代码。合并到 `main` 即发布：应用从 `main` 读取 `version.json`，有更高版本时下载对应快照。
 
@@ -10,7 +10,8 @@
 | --- | --- | --- |
 | 学校 | `presets/schools/<学校>/school.json` | 学校信息、作息时间表、对教务系统的覆盖 |
 | 教务系统 | `presets/systems/<系统>/system.json` | 名称、识别特征、登录入口 |
-| 解析器 | 上述两类目录下的 `parse.js`（可选） | 从课表页面 HTML 提取课程，在沙箱中运行 |
+| 放假安排 | `presets/holidays/<年份>.json` | 国务院办公厅公布的放假与调休上班日 |
+| 解析器 | 学校与系统目录下的 `parse.js`（可选） | 从课表页面 HTML 提取课程，在沙箱中运行 |
 | 快照 | `snapshot/presets-<version>.json` | 由脚本生成的分发文件，不手改 |
 
 ## 我想……
@@ -19,7 +20,7 @@
 | --- | --- |
 | 请求适配一所学校，或补充学校信息 | [提交学校信息](https://github.com/muyangplus/dawn-tick-presets/issues/new?template=request-school.yml) |
 | 报告已适配的学校解析出错 | [报告适配失效](https://github.com/muyangplus/dawn-tick-presets/issues/new?template=report-adapter-broken.yml) |
-| 自己新增或修改学校、系统、解析器 | [贡献指南](CONTRIBUTING.md) |
+| 自己新增或修改学校、系统、放假安排、解析器 | [贡献指南](CONTRIBUTING.md) |
 | 写解析器 | [解析器接口契约](sandbox/adapter-contract.md) |
 | 了解沙箱能拦住什么 | [沙箱说明](sandbox/README.md) |
 | 了解快照格式与版本规则 | [快照与版本](docs/snapshot.md) |
@@ -41,9 +42,9 @@ npm run sandbox:demo  # 演示沙箱的拦截效果
 
 | 路径 | 内容 |
 | --- | --- |
-| `presets/` | 学校与教务系统的源文件 |
+| `presets/` | 学校、教务系统与放假安排的源文件 |
 | `snapshot/` | 分发快照（生成物） |
-| `schema/` | `school.json`、`system.json` 与快照的 JSON Schema |
+| `schema/` | `school.json`、`system.json`、放假安排与快照的 JSON Schema |
 | `scripts/` | 校验、快照生成与沙箱运行器 |
 | `sandbox/` | 沙箱说明与解析器契约 |
 | `docs/` | 快照格式与版本规则 |

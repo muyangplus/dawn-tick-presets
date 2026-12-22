@@ -15,6 +15,7 @@
  *   7. 沙箱冒烟逐条执行用例；结构残缺的配置只报错不抛异常；字面量不能藏住禁用代码
  *   8. 快照 sources 带正文且与源文件一致，系统按识别优先级排序，手改正文会被发现
  *   9. 正方示例解析器的格子 id（日-节）与 rowspan 语义
+ *  10. 年度放假安排的结构、日期规则与快照正文
  */
 
 import { test, describe, before, after } from 'node:test';
@@ -29,6 +30,7 @@ import { runInNewContext } from 'node:vm';
 import {
   checkTimetables,
   checkSystems,
+  checkHolidays,
   checkConformance,
   checkSnapshot,
   checkParserPriority,
@@ -59,7 +61,7 @@ import { compileSystemConfig, compileSystemConfigText, DETECT_KEY_ORDER } from '
 import { buildIndex, listDirs } from '../scripts/lib/repo.mjs';
 
 const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url));
-const SCHEMA_FILES = ['school.schema.json', 'system.schema.json', 'snapshot.schema.json'];
+const SCHEMA_FILES = ['school.schema.json', 'system.schema.json', 'holidays.schema.json', 'snapshot.schema.json'];
 const AT = '2026-01-01T00:00:00.000Z';
 let TMP_ROOT;
 
@@ -229,6 +231,7 @@ function runChecks(dir, options = {}) {
   const report = new Report();
   const schools = options.schools === false ? [] : checkTimetables(dir, report);
   const systems = options.systems === false ? [] : checkSystems(dir, report);
+  checkHolidays(dir, report);
   const cases = options.conformance === false ? [] : checkConformance(dir, report);
   const adapters = options.adapters === false || options.systems === false
     ? []
@@ -1271,8 +1274,8 @@ describe('快照与索引生成', () => {
     for (const key of ['version', 'schemaVersion', 'generatedAt', 'sources', 'hash']) {
       assert.ok(Object.keys(snapshot).includes(key), `旧字段 ${key} 必须保留`);
     }
-    assert.deepEqual(Object.keys(snapshot.sources), ['timetables', 'systems', 'adapters']);
-    assert.equal(snapshot.version, '0.2.0');
+    assert.deepEqual(Object.keys(snapshot.sources), ['timetables', 'systems', 'holidays', 'adapters']);
+    assert.equal(snapshot.version, '0.3.0');
     assert.equal(snapshot.schemaVersion, 1);
     for (const item of snapshot.sources.timetables) {
       assert.deepEqual(Object.keys(item), ['id', 'path', 'sha256', 'name', 'source', 'periods']);
@@ -1367,7 +1370,7 @@ describe('快照与索引生成', () => {
   test('内嵌 index 内容可从目录复现，且只包含真实存在的路径', () => {
     const { index } = buildSnapshot({ root: REPO_ROOT, generatedAt: AT });
     assert.equal(index._generated, true);
-    assert.equal(index.version, '0.2.0');
+    assert.equal(index.version, '0.3.0');
     assert.equal(index.schemaVersion, 1);
     assert.deepEqual(index.schools.map((school) => school.id), ['default', 'usts']);
     assert.deepEqual(index.systems.map((system) => system.id), ['jwglxt', 'other', 'qzdatasource', 'urp']);
@@ -1483,9 +1486,9 @@ describe('仓库目录结构', () => {
     assert.deepEqual(files, ['codegen-adapter.js', 'evil-adapter.js', 'hang-adapter.js']);
   });
 
-  test('schema/ 只剩三个 schema（school / system / snapshot）', () => {
+  test('schema/ 只有四个 schema（school / system / holidays / snapshot）', () => {
     const files = readdirSync(join(REPO_ROOT, 'schema')).sort();
-    assert.deepEqual(files, ['school.schema.json', 'snapshot.schema.json', 'system.schema.json']);
+    assert.deepEqual(files, ['holidays.schema.json', 'school.schema.json', 'snapshot.schema.json', 'system.schema.json']);
   });
 });
 
@@ -1994,6 +1997,13 @@ describe('快照 sources 的正文', () => {
     }
   });
 
+  test('已提交快照的放假安排与源文件深度相等，含 2026 与 2027 年', () => {
+    const { holidays } = committedSnapshot().sources;
+    const names = readdirSync(join(REPO_ROOT, 'presets', 'holidays')).sort();
+    assert.deepEqual(holidays, names.map((name) => readSource('holidays', name)));
+    for (const year of [2026, 2027]) assert.ok(holidays.some((item) => item.year === year), `缺少 ${year} 年`);
+  });
+
   test('系统按识别优先级排序，与目录读取顺序无关', () => {
     const expected = ['jwglxt', 'qzdatasource', 'urp', 'other'];
     const schools = compileSchools(REPO_ROOT);
@@ -2122,5 +2132,95 @@ describe('正方示例解析器的格子语义', () => {
       ),
       [['甲', 1, 3, 4], ['乙', 2, 3, 4], ['丙', 3, 3, 4], ['丁', 4, 3, 4], ['戊', 5, 3, 4]],
     );
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/* 19. 年度放假安排                                                      */
+/* ------------------------------------------------------------------ */
+
+describe('年度放假安排', () => {
+  const validDoc = (year = 2027) => ({
+    year,
+    source: '放假安排通知',
+    holidays: [{ name: '元旦', from: `${year}-01-01`, to: `${year}-01-03` }],
+    workdays: [],
+  });
+
+  function writeHolidays(dir, doc, name = `${doc.year}.json`) {
+    const holidaysDir = join(dir, 'presets', 'holidays');
+    mkdirSync(holidaysDir, { recursive: true });
+    writeFileSync(join(holidaysDir, name), JSON.stringify(doc, null, 2));
+  }
+
+  /** 改写一份合法的 2027 年安排，返回校验结果。 */
+  function checkEdited(edit, name = '2027.json') {
+    const dir = writeValidRepo(makeRepoFixture('holidays'));
+    const doc = validDoc();
+    edit(doc);
+    writeHolidays(dir, doc, name);
+    return runChecks(dir);
+  }
+
+  test('合法文件通过，并按年份升序写入快照', () => {
+    const dir = writeValidRepo(makeRepoFixture('holidays-valid'));
+    const docs = [2026, 2027].map(validDoc);
+    docs[1].workdays.push({ date: '2027-01-31', name: '春节调休上班' });
+    for (const doc of [...docs].reverse()) writeHolidays(dir, doc);
+    assert.deepEqual(writeSnapshot(dir).sources.holidays, docs);
+    const result = runChecks(dir, { snapshot: true });
+    assert.equal(result.passed, true, errorsText(result.errors));
+  });
+
+  test('没有 presets/holidays 时通过，快照里是空数组', () => {
+    const dir = writeValidRepo(makeRepoFixture('holidays-none'));
+    assert.deepEqual(writeSnapshot(dir).sources.holidays, []);
+    const result = runChecks(dir, { snapshot: true });
+    assert.equal(result.passed, true, errorsText(result.errors));
+  });
+
+  for (const [title, edit] of [
+    ['只放一天', (doc) => { doc.holidays[0].to = '2027-01-01'; }],
+    ['假期从上一年 12 月开始', (doc) => { doc.holidays[0].from = '2026-12-31'; }],
+    ['上一年 12 月的调休日', (doc) => { doc.workdays.push({ date: '2026-12-27', name: '元旦调休上班' }); }],
+  ]) {
+    test(`${title}时通过`, () => {
+      const result = checkEdited(edit);
+      assert.equal(result.passed, true, errorsText(result.errors));
+    });
+  }
+
+  const addHoliday = (from, to) => (doc) => { doc.holidays.push({ name: '假期', from, to }); };
+  const addWorkday = (date) => (doc) => { doc.workdays.push({ date, name: '调休上班' }); };
+  for (const [title, edit, expected, name] of [
+    ['文件名与 year 不符', () => {}, /文件名应为 2027\.json/, '2028.json'],
+    ['放假日期不存在', addHoliday('2027-02-28', '2027-02-30'), /2027-02-30 不是有效日期/],
+    ['调休日期不存在', addWorkday('2027-02-30'), /2027-02-30 不是有效日期/],
+    ['to 早于 from', addHoliday('2027-05-05', '2027-05-01'), /to 早于 from/],
+    ['放假区间重叠', addHoliday('2027-01-03', '2027-01-05'), /2027-01-03 重复出现/],
+    ['调休日与放假日重复', addWorkday('2027-01-02'), /2027-01-02 重复出现/],
+    ['调休日不是周末', addWorkday('2027-02-01'), /2027-02-01 不是周末/],
+    ['日期在上一年 11 月', addHoliday('2026-11-30', '2026-12-01'), /2026-11-30 不属于 2027 年/],
+    ['日期在下一年', addHoliday('2027-12-31', '2028-01-01'), /2028-01-01 不属于 2027 年/],
+    ['缺少 source', (doc) => { delete doc.source; }, /Schema：.*缺少必填字段 "source"/],
+    ['放假区间缺少 to', (doc) => { delete doc.holidays[0].to; }, /Schema：.*缺少必填字段 "to"/],
+    ['顶层有多余字段', (doc) => { doc.note = '备注'; }, /Schema：.*note/],
+    ['调休日有多余字段', (doc) => { doc.workdays.push({ date: '2027-01-31', name: '调休上班', note: '备注' }); }, /Schema：.*note/],
+  ]) {
+    test(`${title}时失败`, () => {
+      const { errors } = checkEdited(edit, name);
+      assert.equal(errors.length, 1, `应只有一条错误：\n${errorsText(errors)}`);
+      assert.match(errors[0], expected);
+    });
+  }
+
+  test('改了源文件未重新生成快照时失败', () => {
+    const dir = writeValidRepo(makeRepoFixture('holidays-stale'));
+    writeHolidays(dir, validDoc());
+    writeSnapshot(dir);
+    editJson(join(dir, 'presets', 'holidays', '2027.json'), (doc) => { doc.holidays[0].to = '2027-01-02'; });
+    const result = runChecks(dir, { snapshot: true });
+    assert.equal(result.passed, false);
+    assert.match(errorsText(result.errors), /用当前目录重算快照与提交内容不一致/);
   });
 });
