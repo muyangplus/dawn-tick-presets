@@ -26,8 +26,8 @@
  * - `hash`：对「去掉 hash 字段后的**整个快照**」——**包含新增的 index 字段**——做
  *   规范化 JSON（对象键排序、无多余空白）后的 sha256。
  *
- * 可复现性：generatedAt 优先取 --at <ISO>，其次取 SOURCE_DATE_EPOCH（Unix 秒），
- * 都没有才用当前时间。CI 固定取值：重跑后 `git diff --exit-code snapshot` 必须为空。
+ * 可复现性：generatedAt 依次取 --at <ISO>、SOURCE_DATE_EPOCH（Unix 秒）、version.json 的
+ * generatedAt，都没有才用当前时间。重跑后 `git diff --exit-code snapshot` 必须为空。
  *
  * 用法：
  *   node scripts/snapshot.mjs
@@ -39,6 +39,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 import { compileSystemConfigText } from './lib/legacy.mjs';
 import { buildIndex, readSchools, readSystems, repoRel } from './lib/repo.mjs';
 
@@ -59,7 +60,7 @@ export function canonicalJson(value) {
 }
 
 /** 解析固定的生成时间。 */
-export function resolveGeneratedAt({ at, sourceDateEpoch } = {}) {
+export function resolveGeneratedAt({ at, sourceDateEpoch, versionGeneratedAt } = {}) {
   if (at !== undefined && at !== '') {
     const parsed = new Date(at);
     if (Number.isNaN(parsed.getTime())) throw new Error(`--at 参数不是合法时间：${at}`);
@@ -69,6 +70,11 @@ export function resolveGeneratedAt({ at, sourceDateEpoch } = {}) {
     const seconds = Number(sourceDateEpoch);
     if (!Number.isFinite(seconds)) throw new Error(`SOURCE_DATE_EPOCH 不是数字：${sourceDateEpoch}`);
     return new Date(seconds * 1000).toISOString();
+  }
+  if (versionGeneratedAt !== undefined && versionGeneratedAt !== '') {
+    const parsed = new Date(versionGeneratedAt);
+    if (Number.isNaN(parsed.getTime())) throw new Error(`version.json 的 generatedAt 不是合法时间：${versionGeneratedAt}`);
+    return parsed.toISOString();
   }
   return new Date().toISOString();
 }
@@ -93,14 +99,10 @@ function readVersion(root) {
  * @returns {string|undefined} 还原后的 timetable.json 文本；切不出来时返回 undefined
  */
 export function extractTimetableText(schoolJsonText) {
-  const marker = '"timetable"';
-  const keyStart = schoolJsonText.indexOf(marker);
-  if (keyStart === -1) return undefined;
-  const colon = schoolJsonText.indexOf(':', keyStart + marker.length);
-  if (colon === -1) return undefined;
-  let start = colon + 1;
-  while (start < schoolJsonText.length && /\s/.test(schoolJsonText[start])) start += 1;
-  if (schoolJsonText[start] !== '{') return undefined;
+  // 字符串值里也可能出现 "timetable"（如 tags），只认后面跟冒号和 { 的那一处
+  const key = /"timetable"\s*:\s*(?=\{)/.exec(schoolJsonText);
+  if (key === null) return undefined;
+  const start = key.index + key[0].length;
 
   // 扫描到与第一个 { 配对的 }
   let depth = 0;
@@ -151,6 +153,10 @@ export function compileSchools(root) {
     const text = readFileSync(school.fullPath, 'utf8');
     const doc = school.doc;
     const timetableText = extractTimetableText(text);
+    // 切出的原文必须就是 timetable 的值，否则哈希对应的是别的内容
+    if (timetableText === undefined || !isDeepStrictEqual(JSON.parse(timetableText), doc.timetable)) {
+      throw new Error(`${school.path}：无法从原文切出 timetable`);
+    }
     return {
       ...school,
       text,
@@ -264,7 +270,11 @@ export function parseArgs(argv) {
 export function main(argv = process.argv.slice(2)) {
   const options = parseArgs(argv);
   const root = options.root ?? fileURLToPath(new URL('..', import.meta.url));
-  const generatedAt = resolveGeneratedAt({ at: options.at, sourceDateEpoch: process.env.SOURCE_DATE_EPOCH });
+  const generatedAt = resolveGeneratedAt({
+    at: options.at,
+    sourceDateEpoch: process.env.SOURCE_DATE_EPOCH,
+    versionGeneratedAt: readVersion(root).generatedAt,
+  });
   const { snapshot, index, adapterDetails } = buildSnapshot({ root, generatedAt });
   const snapshotPath = join(root, 'snapshot', `presets-${snapshot.version}.json`);
   const retiredIndexPath = join(root, 'presets', 'index.json');
@@ -276,7 +286,7 @@ export function main(argv = process.argv.slice(2)) {
 
   process.stdout.write('=== 快照生成（唯一产物）===\n');
   process.stdout.write(`  版本：${snapshot.version}（schemaVersion ${snapshot.schemaVersion}）\n`);
-  process.stdout.write(`  生成时间：${snapshot.generatedAt}（--at 优先，其次 SOURCE_DATE_EPOCH）\n`);
+  process.stdout.write(`  生成时间：${snapshot.generatedAt}（--at ＞ SOURCE_DATE_EPOCH ＞ version.json）\n`);
   process.stdout.write(`  作息表：${snapshot.sources.timetables.length} 个 → ${snapshot.sources.timetables.map((item) => item.id).join(', ')}\n`);
   process.stdout.write(`  教务系统：${snapshot.sources.systems.length} 个 → ${snapshot.sources.systems.map((item) => item.id).join(', ')}\n`);
   process.stdout.write(`  适配器：${adapterDetails.map((item) => `${item.name}(${item.kind})`).join(', ') || '无'}\n`);
@@ -290,8 +300,8 @@ export function main(argv = process.argv.slice(2)) {
   return 0;
 }
 
-const invokedDirectly = process.argv[1] !== undefined
-  && fileURLToPath(import.meta.url) === process.argv[1];
+// 路径含符号链接时 argv[1] 与 import.meta.url 不相等，优先用 import.meta.main（Node ≥ 24.2）
+const invokedDirectly = import.meta.main ?? fileURLToPath(import.meta.url) === process.argv[1];
 
 if (invokedDirectly) {
   try {

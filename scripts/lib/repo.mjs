@@ -125,7 +125,7 @@ export function schoolSystem(doc) {
   return doc?.system ?? null;
 }
 
-/** 学生生效的登录覆盖（school.json 的 login 键）。 */
+/** 学校生效的登录覆盖（school.json 的 login 键）。 */
 export function schoolLoginOverride(doc) {
   return doc?.login ?? {};
 }
@@ -148,6 +148,7 @@ export function buildIndex({ schools, systems, versionData, generatedAt }) {
         // configPath：合并后「覆盖配置」就是 school.json 自身（键名保留，避免消费方 breaking）。
         configPath: school.path,
         timetablePath: school.path,
+        ...(school.parserFile === undefined ? {} : { parserPath: school.parserPath }),
       };
     })
     .sort(byId);

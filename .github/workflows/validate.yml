@@ -5,11 +5,8 @@ on:
   push:
     branches: [main]
 
-# SOURCE_DATE_EPOCH 固定为 2026-01-01T00:00:00Z，快照由此可复现，
+# 快照的 generatedAt 取自 version.json，本地与 CI 重跑结果一致，
 # `git diff --exit-code snapshot` 由此能稳定判断「内容是否变了」。
-env:
-  SOURCE_DATE_EPOCH: '1767225600'
-
 permissions:
   contents: read
 
@@ -32,7 +29,6 @@ jobs:
         run: |
           node --version
           npm --version
-          echo "SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH"
 
       - name: 全量校验（schema + 语义 + 一致性 + 安全扫描 + 沙箱冒烟）
         id: validate
