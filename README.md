@@ -208,7 +208,7 @@ export function parse({ html, url, hints }) {
 1. 一个页面样本（`*.html` / `*.htm`，脱敏后的真实课表页）；
 2. 一个期望事件文件（`*.json`，如 `expected-events.json`）。
 
-`npm run validate` 会在沙箱里用该夹具执行一次解析器，并校验产出事件与期望文件里声明的期望**逐条一致**（`expect.minEvents` 是最低条数门槛）；夹具缺失或为空 → **校验失败**。
+`npm run validate` 会在沙箱里用该夹具执行一次解析器，并校验产出事件与期望文件里声明的期望**逐条一致**（`expect.minEvents` / `expect.maxEvents` 是条数上下限）；有多条用例时逐条执行；夹具缺失、为空或没有合法用例 → **校验失败**。
 
 完整契约、字段含义与沙箱限制见 **[sandbox/adapter-contract.md](sandbox/adapter-contract.md)**。
 
@@ -234,18 +234,18 @@ npm run sandbox:demo  # 沙箱演示：正常解析器成功 + 越权/动态代�
 | 类别 | 检查项 |
 | --- | --- |
 | Schema | 三个 per-file schema：`school`（`schools/<id>/school.json`）/ `system`（`systems/<id>/system.json`）/ `snapshot`（唯一生成物） |
-| 作息语义 | `timetable.id` 合法；`periodNo` 唯一、严格递增且从 1 起连续；时间严格 `HH:MM`；`end > start`；相邻节次不重叠；`generic: true` 必须配 `timetable.id: "default"` |
+| 作息语义 | `timetable.id` 合法；`periodNo` 唯一、严格递增且从 1 起连续；时间严格 `HH:MM`；`end > start`；相邻节次不重叠；`timetable.id` 不重复；`generic: true` 必须配 `timetable.id: "default"` |
 | 系统语义 | `id` 与目录名一致且唯一、属于 `SCHOOL_SYSTEM_IDS`；`login.entryPath` 以 `/` 开头且不含域名；`markers`/`gridCellIdPatterns` 是合法正则；`timetableTableIds/Classes` 是字符串数组；`other` 的 `detect` 必须全空 |
 | school.json 语义 | 顶层只允许身份键 + `login`/`params`/`detect`/`timetable`，未知键即失败；覆盖键白名单 `system`/`login`/`params`/`detect`；`detect` 只允许追加（不允许删除系统级特征、不允许写 `gridCellIdPatterns`）；`params` 值必须是字符串 |
 | **夹具硬规则** | **学校级与系统级**只要有 `parse.js`，同目录 `fixtures/` 缺失或为空 → **校验失败**；必须有页面样本 + 期望事件；一个目录只允许一个解析器 |
 | 解析器优先级 | 报告 `D3` 小节显式写出每所学校实际生效的解析器（学校级 ＞ 系统级） |
 | 跨文件一致性 | `schools/*/school.json` 的 `system` 必须存在于 `systems/`；`systems` 的 id 集合 == `SCHOOL_SYSTEM_IDS`（`jwglxt/qzdatasource/urp/other`） |
 | 生成物一致性 | 快照必须存在且**可从当前目录完整复现**；`sources.timetables/systems/adapters` 的 path 与 sha256 逐项复算；内嵌 `index` 的学校 / 系统 id 集合与目录一致，`detect` / `entryPath` / `hint` / `hasParser` 与源文件一致；`hash` 覆盖 `index`；`presets/index.json` 必须不存在 |
-| 安全扫描 | 扫描 `systems/*/parse.js` **与** `schools/*/parse.js`，静态禁用模式命中即报错并给出行号（`require(`、`import `、`process`、`child_process`、`fs`、`net`、`http`、`https`、`fetch(`、`XMLHttpRequest`、`WebSocket`、`eval(`、`new Function`、`globalThis`、`Function(`、`__proto__`、`constructor[`、`while(true)`、`setInterval(`）；且只允许 `export function parse({...})` 这一种导出 |
+| 安全扫描 | 扫描 `systems/*/parse.js` **与** `schools/*/parse.js`，静态禁用模式命中即报错并给出行号（`require(`、`import `、`process`、`child_process`、`fs`、`net`、`http`、`https`、`fetch`、`XMLHttpRequest`、`WebSocket`、`eval(`、`new Function`、`globalThis`、`global`、`Function(`、`__proto__`、`constructor[`、`while(true)`、`setInterval(`）；且只允许 `export function parse({...})` 这一种导出 |
 | 版本一致性 | `version.json.version` 是合法 SemVer；`schemaVersion` 是正整数；`channel` ∈ {stable, beta} |
 | 沙箱冒烟 | 每个 `parse.js` 在受限子进程里用**它自己的夹具**跑一次，产出的事件必须与期望文件里声明的期望**逐条一致** |
 
-> 静态扫描先忽略注释再匹配（注释中的词不计入命中）。运行期约束由 `scripts/sandbox-run.mjs` 的受限子进程施加。
+> 静态扫描先忽略注释再匹配（注释中的词不计入命中；字符串、模板与正则里的 `/*`、`//` 不算注释）。运行期约束由 `scripts/sandbox-run.mjs` 的受限子进程施加。
 
 ---
 
@@ -305,7 +305,7 @@ npm run sandbox:demo  # 沙箱演示：正常解析器成功 + 越权/动态代�
 
 ### `index`（新增字段，承载原 `presets/index.json`）
 
-学校索引（id / name / region? / type? / system / aliases / generic / default / configPath / timetablePath）+
+学校索引（id / name / region? / type? / system / aliases / generic / default / configPath / timetablePath / parserPath?）+
 系统引用（id / name / version? / aliases / hasParser / parserPath? / metaPath / loginPath / detect / entryPath / hint）。
 合并后 `configPath` 与 `timetablePath` 都指向 `schools/<dir>/school.json`，`metaPath` 与 `loginPath` 都指向
 `systems/<id>/system.json`（键名刻意保留，避免消费方 breaking）。
@@ -331,7 +331,7 @@ npm run sandbox:demo  # 沙箱演示：正常解析器成功 + 越权/动态代�
 
 ### 快照可复现（CI 强制）
 
-`generatedAt` 优先取 `--at <ISO>`，其次取环境变量 `SOURCE_DATE_EPOCH`（Unix 秒），都没有才用当前时间。CI 用固定值：
+`generatedAt` 依次取 `--at <ISO>`、环境变量 `SOURCE_DATE_EPOCH`（Unix 秒）、`version.json` 的 `generatedAt`，都没有才用当前时间。本地与 CI 直接运行得到同一份快照：
 
 - 内容没变 → 快照不变 → `git diff --exit-code snapshot` 通过；
 - 内容变了但忘了重新生成 → 该步骤失败，提醒你 `npm run snapshot`。
@@ -339,7 +339,7 @@ npm run sandbox:demo  # 沙箱演示：正常解析器成功 + 越权/动态代�
 本地想验证可复现性：
 
 ```bash
-SOURCE_DATE_EPOCH=1767225600 npm run snapshot
+npm run snapshot
 git status --short snapshot   # 应为空
 ```
 

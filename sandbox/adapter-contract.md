@@ -63,6 +63,7 @@ export function parse({ html, url, hints }) {
 | `teacher` | `string` | | 教师，未知就给 `""` |
 | `weeks` | `integer[]` | | 上课周次，`[]` 表示未解析出周次 |
 
+字段类型或取值范围不符会被沙箱判为 `ADAPTER_BAD_EVENT`。
 解析不出内容时返回 `{ events: [] }`，**不要**抛异常（抛了会被沙箱转成结构化错误，但那是失败信号）。
 
 ---
@@ -72,14 +73,14 @@ export function parse({ html, url, hints }) {
 | 禁用模式 | 原因 |
 | --- | --- |
 | `require(` / `import ` / `import(` | 禁止加载任何模块 |
-| `process`、`globalThis` | 禁止触碰宿主进程与全局逃逸 |
+| `process`、`globalThis`、`global` | 禁止触碰宿主进程与全局逃逸 |
 | `child_process`、`fs` | 禁止起进程、读写文件 |
-| `net`、`http`、`https`、`fetch(`、`XMLHttpRequest`、`WebSocket` | 禁止任何外部请求 |
+| `net`、`http`、`https`、`fetch`、`XMLHttpRequest`、`WebSocket` | 禁止任何外部请求 |
 | `eval(`、`new Function`、`Function(` | 禁止动态生成代码 |
 | `__proto__`、`constructor[` | 禁止原型链逃逸 |
 | `while(true)`、`setInterval(` | 禁止死循环 / 无限定时器 |
 
-扫描前会**忽略注释**（注释内的词不计入命中），命中会报出**文件与行号**。
+扫描前会**忽略注释**（注释内的词不计入命中；字符串、模板与正则里的 `/*`、`//` 不算注释），命中会报出**文件与行号**。
 扫描覆盖 `systems/*/parse.js` **与** `schools/*/parse.js`。
 
 > 解析器 PR 需要**人工逐行复核**；运行期约束见第 3 节。
@@ -100,7 +101,9 @@ export function parse({ html, url, hints }) {
 | 原生插件 | 拒绝 | 不传 `--allow-addons` |
 | 动态代码生成 | 拒绝 | `--disallow-code-generation-from-strings` |
 | 内存 | 堆上限 | `--max-old-space-size` |
-| 墙钟超时 | 上限 | `execFile` 的 `timeout` |
+| 墙钟超时 | 上限 | `execFile` 的 `timeout`，到期 SIGKILL |
+| 输出体积 | 上限 | `execFile` 的 `maxBuffer` |
+| 网络 | 不受权限模型限制 | 仅由第 2 节的静态扫描与人工复核拦截 |
 | 环境变量 | 白名单 | 只传 `PATH`/`SystemRoot`/`windir`/`TEMP`/`TMP`/`LANG`/`LC_ALL` |
 
 所有失败（越权、超时、OOM、语法错误、返回结构不对）都会被转成结构化错误：
@@ -172,7 +175,7 @@ export function parse({ html, url, hints }) {
   学校级用例（`schools/<dir>/fixtures/`）的 `system` 必须等于该校 `school.json` 的 `system`。
 - **`fixtures/` 缺失或为空 → `npm run validate` 直接失败**（学校级与系统级一视同仁）；
 - `npm run validate` 会在沙箱里用 `sample-page.html` 执行一次对应的 `parse.js`，产出事件必须与
-  `expected-events.json` 里的 `expect.events` **逐条一致**；`expect.minEvents` 是最低条数门槛；
+  `expected-events.json` 里的 `expect.events` **逐条一致**；`expect.minEvents` / `expect.maxEvents` 是条数上下限；
 - `expect.events` 是给人看的完整期望，也是沙箱逐条比对的基准；
 - HTML 请**脱敏**：删掉学号、姓名、Cookie、真实 token，只保留结构。
 
