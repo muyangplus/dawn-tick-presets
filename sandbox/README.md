@@ -51,12 +51,15 @@
 | 起子进程（`child_process`） | 拒绝 | `SANDBOX_PERMISSION_DENIED`（未传 `--allow-child-process`） |
 | `worker_threads` | 拒绝 | `SANDBOX_PERMISSION_DENIED`（未传 `--allow-worker`） |
 | 原生插件 `.node` | 拒绝 | `SANDBOX_PERMISSION_DENIED`（未传 `--allow-addons`） |
-| 死循环 / 长时间计算 | 终止 | `SANDBOX_TIMEOUT`（`execFile` 的 `timeout` 到期后以 SIGTERM 结束子进程） |
+| 死循环 / 长时间计算 | 终止 | `SANDBOX_TIMEOUT`（`execFile` 的 `timeout` 到期后以 SIGKILL 结束子进程） |
+| 输出过大 | 终止 | `SANDBOX_OUTPUT_TOO_LARGE`（`execFile` 的 `maxBuffer`） |
 | 内存膨胀 | 终止 | `SANDBOX_OOM` 或 `SANDBOX_NO_OUTPUT`（`--max-old-space-size`） |
 | 抛异常 / 未处理 Promise 拒绝 | 转结构化错误 | `ADAPTER_THREW` / `ADAPTER_UNHANDLED_REJECTION` |
 | 语法错误 / 导出不对 | 转结构化错误 | `ADAPTER_IMPORT_FAILED` / `ADAPTER_NO_PARSE` |
 | 返回 Promise / 结构不对 | 转结构化错误 | `ADAPTER_NOT_SYNC` / `ADAPTER_BAD_RESULT` / `ADAPTER_BAD_EVENT` |
 | 读取宿主环境变量 | 收窄到白名单 | `env` 只传：`PATH`、`SystemRoot`、`windir`、`TEMP`、`TMP`、`LANG`、`LC_ALL` |
+
+**网络访问不在拦截范围内**：Node 24 的权限模型不限制网络，外部请求只由静态扫描（`fetch` / `http` / `net` 等）与人工复核拦截。
 
 **错误出口**：以上任何情况，父进程都拿不到未捕获异常，只会得到 `{ ok:false, error:{ code, message, stage } }`。
 
@@ -93,7 +96,7 @@ node --permission --disallow-code-generation-from-strings \
      --allow-fs-read=presets/systems/jwglxt \
      scripts/sandbox-run.mjs --sandbox-child presets/systems/jwglxt/parse.js \
   < /dev/stdin <<'JSON'
-{"html":"<table id=\"kbtable\"><tr><td id=\"1-2\">高数<br>张伟 老师<br>A101</td></tr></table>","url":"https://jwgl.usts.edu.cn/","hints":{}}
+{"html":"<table id=\"kbtable\"><tr><td id=\"1-1\" rowspan=\"2\">高数<br>张伟 老师<br>A101</td></tr></table>","url":"https://jwgl.usts.edu.cn/","hints":{}}
 JSON
 ```
 

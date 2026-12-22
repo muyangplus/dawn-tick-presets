@@ -12,14 +12,19 @@
  *   4. 解析器静态安全扫描命中 eval( / require(（含行号）
  *   5. 沙箱拒绝越权适配器并以结构化错误返回；死循环超时；正常解析器可跑
  *   6. 快照可复现（同一时间戳 → 同一哈希），旧字段结构不变 + 新增 index 覆盖在 hash 内
+ *   7. 沙箱冒烟逐条执行用例；结构残缺的配置只报错不抛异常；字面量不能藏住禁用代码
+ *   8. 快照 sources 带正文且与源文件一致，系统按识别优先级排序，手改正文会被发现
+ *   9. 正方示例解析器的格子 id（日-节）与 rowspan 语义
  */
 
 import { test, describe, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, cpSync, writeFileSync, rmSync, readFileSync, existsSync, readdirSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, mkdirSync, cpSync, writeFileSync, rmSync, readFileSync, existsSync, readdirSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { runInNewContext } from 'node:vm';
 
 import {
   checkTimetables,
@@ -32,13 +37,24 @@ import {
   checkVersion,
   checkSystemsCrossFile,
   snapshotVersionFromName,
+  stripComments,
   Report,
   SCHOOL_SYSTEM_IDS,
   SCHOOL_CONFIG_KEYS,
   RETIRED_ARTIFACTS,
 } from '../scripts/validate.mjs';
 import { runAdapterSandbox, SANDBOX_LIMITS } from '../scripts/sandbox-run.mjs';
-import { buildSnapshot, canonicalJson, sha256, extractTimetableText, timetableSourcePath } from '../scripts/snapshot.mjs';
+import {
+  buildSnapshot,
+  buildSources,
+  compileSchools,
+  compileSystems,
+  canonicalJson,
+  sha256,
+  extractTimetableText,
+  timetableSourcePath,
+  resolveGeneratedAt,
+} from '../scripts/snapshot.mjs';
 import { compileSystemConfig, compileSystemConfigText, DETECT_KEY_ORDER } from '../scripts/lib/legacy.mjs';
 import { buildIndex, listDirs } from '../scripts/lib/repo.mjs';
 
@@ -220,6 +236,46 @@ function runChecks(dir, options = {}) {
   if (options.snapshot === true) checkSnapshot(dir, report, { schools, systems });
   if (options.version !== false) checkVersion(dir, report);
   return { passed: report.passed, errors: report.errors, text: report.toText(), schools, systems, cases, adapters };
+}
+
+/** 读改写一个 JSON 文件。 */
+function editJson(file, edit) {
+  const data = JSON.parse(readFileSync(file, 'utf8'));
+  edit(data);
+  writeFileSync(file, JSON.stringify(data, null, 2));
+}
+
+/** 写学校级 parse.js 与若干用例（cases：{ 用例名: expect }）。 */
+function writeSchoolParser(dir, source, cases) {
+  const schoolDir = join(dir, 'presets', 'schools', 'usts');
+  const fixturesDir = join(schoolDir, 'fixtures');
+  mkdirSync(fixturesDir, { recursive: true });
+  writeFileSync(join(schoolDir, 'parse.js'), source);
+  writeFileSync(join(fixturesDir, 'sample-page.html'), '<html></html>');
+  for (const [id, expect] of Object.entries(cases)) {
+    writeFileSync(join(fixturesDir, `${id}.json`), JSON.stringify({
+      id,
+      system: 'jwglxt',
+      school: 'usts',
+      adapter: 'parse.js',
+      fixtures: { page: 'sample-page.html', events: `${id}.json` },
+      input: { url: 'https://example.edu/', hints: { caseId: id } },
+      expect,
+    }, null, 2));
+  }
+  return schoolDir;
+}
+
+/** 静态校验 + 沙箱冒烟，返回报告。 */
+async function runSandboxChecks(dir) {
+  const report = new Report();
+  const schools = checkTimetables(dir, report);
+  const systems = checkSystems(dir, report);
+  const cases = checkConformance(dir, report);
+  const files = checkAdapters(dir, report, systems, schools);
+  assert.equal(report.passed, true, `沙箱之前的检查应通过：\n${errorsText(report.errors)}`);
+  await checkAdapterSandbox(dir, report, systems, cases, files, schools);
+  return report;
 }
 
 function errorsText(errors) {
@@ -1100,13 +1156,14 @@ describe('沙箱运行器', () => {
       input: { html, url: 'https://jwgl.usts.edu.cn/jwglxt/xskb/query', hints: {} },
     });
     assert.equal(result.ok, true, `预期成功，实际：${JSON.stringify(result.error)}`);
-    assert.ok(result.events.length >= 2, `至少 2 条事件，实际 ${result.events.length}`);
-    assert.equal(result.events[0].title, '高等数学');
-    assert.equal(result.events[0].dayOfWeek, 2);
     assert.deepEqual(
-      [result.events[0].periodStart, result.events[0].periodEnd],
-      [1, 2],
-      'id="1-2" 应映射为第 1-2 节（行 n → 2n-1 ~ 2n 节）',
+      result.events.map((event) => [event.title, event.dayOfWeek, event.periodStart, event.periodEnd]),
+      [
+        ['高等数学', 1, 1, 2],
+        ['大学英语', 3, 1, 2],
+        ['线性代数', 2, 3, 4],
+      ],
+      'id 应按「日-节」映射，rowspan 为连续节数',
     );
     assert.equal(result.meta.permissionFlag, '--permission');
   });
@@ -1215,16 +1272,16 @@ describe('快照与索引生成', () => {
       assert.ok(Object.keys(snapshot).includes(key), `旧字段 ${key} 必须保留`);
     }
     assert.deepEqual(Object.keys(snapshot.sources), ['timetables', 'systems', 'adapters']);
-    assert.equal(snapshot.version, '0.1.0');
+    assert.equal(snapshot.version, '0.2.0');
     assert.equal(snapshot.schemaVersion, 1);
     for (const item of snapshot.sources.timetables) {
-      assert.deepEqual(Object.keys(item), ['id', 'path', 'sha256']);
+      assert.deepEqual(Object.keys(item), ['id', 'path', 'sha256', 'name', 'source', 'periods']);
     }
     for (const item of snapshot.sources.systems) {
-      assert.deepEqual(Object.keys(item), ['id', 'path', 'sha256']);
+      assert.deepEqual(Object.keys(item), ['id', 'path', 'sha256', 'name', 'entryPath', 'hint', 'detect']);
     }
     assert.deepEqual(snapshot.sources.timetables.map((item) => item.id), ['default', 'usts']);
-    assert.deepEqual(snapshot.sources.systems.map((item) => item.id), ['jwglxt', 'other', 'qzdatasource', 'urp']);
+    assert.deepEqual(snapshot.sources.systems.map((item) => item.id), ['jwglxt', 'qzdatasource', 'urp', 'other']);
     assert.deepEqual(Object.keys(snapshot.sources.adapters), ['jwglxt.js']);
   });
 
@@ -1310,7 +1367,7 @@ describe('快照与索引生成', () => {
   test('内嵌 index 内容可从目录复现，且只包含真实存在的路径', () => {
     const { index } = buildSnapshot({ root: REPO_ROOT, generatedAt: AT });
     assert.equal(index._generated, true);
-    assert.equal(index.version, '0.1.0');
+    assert.equal(index.version, '0.2.0');
     assert.equal(index.schemaVersion, 1);
     assert.deepEqual(index.schools.map((school) => school.id), ['default', 'usts']);
     assert.deepEqual(index.systems.map((system) => system.id), ['jwglxt', 'other', 'qzdatasource', 'urp']);
@@ -1429,5 +1486,641 @@ describe('仓库目录结构', () => {
   test('schema/ 只剩三个 schema（school / system / snapshot）', () => {
     const files = readdirSync(join(REPO_ROOT, 'schema')).sort();
     assert.deepEqual(files, ['school.schema.json', 'snapshot.schema.json', 'system.schema.json']);
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/* 12. 沙箱冒烟：逐条执行一致性用例                                       */
+/* ------------------------------------------------------------------ */
+
+describe('沙箱冒烟逐条执行用例', () => {
+  const event = (title, extra = {}) => ({ title, dayOfWeek: 1, periodStart: 1, periodEnd: 2, ...extra });
+  const parserOf = (events) => `export function parse({ html }) { return { events: ${JSON.stringify(events)} }; }\n`;
+  const schoolRepo = (label, source, cases) => {
+    const dir = writeValidRepo(makeRepoFixture(label));
+    writeSchoolParser(dir, source, cases);
+    return dir;
+  };
+
+  test('学校级解析器真正执行并报告「学校级」', async () => {
+    const events = [event('甲')];
+    const report = await runSandboxChecks(schoolRepo('d2-school', parserOf(events), { one: { minEvents: 1, events } }));
+    assert.equal(report.passed, true, errorsText(report.errors));
+    assert.match(report.toText(), /schools\/usts\/parse\.js（学校级）沙箱执行成功：1 条事件/);
+  });
+
+  test('学校级与系统级解析器并存时各自用自己的夹具执行', async () => {
+    const dir = writeValidRepo(makeRepoFixture('d2-both'));
+    const systemDir = writeSystem(dir, 'jwglxt', { withParser: true, fixtures: { page: true, events: true } });
+    writeFileSync(join(systemDir, 'parse.js'), parserOf([event('高等数学', { dayOfWeek: 2 })]));
+    writeSchoolParser(dir, parserOf([event('甲')]), { one: { minEvents: 1, events: [event('甲')] } });
+    const report = await runSandboxChecks(dir);
+    assert.equal(report.passed, true, errorsText(report.errors));
+    assert.match(report.toText(), /systems\/jwglxt\/parse\.js（系统级）沙箱执行成功/);
+    assert.match(report.toText(), /schools\/usts\/parse\.js（学校级）沙箱执行成功/);
+  });
+
+  test('学校级解析器运行失败时报错', async () => {
+    const report = await runSandboxChecks(schoolRepo(
+      'd2-throw',
+      'export function parse({ html }) { throw new Error("坏了"); }\n',
+      { one: { minEvents: 0, events: [] } },
+    ));
+    assert.match(errorsText(report.errors), /schools\/usts\/parse\.js.*ADAPTER_THREW/);
+  });
+
+  test('多条用例逐条执行，第二条不符也失败', async () => {
+    const source = [
+      'export function parse({ html, url, hints }) {',
+      '  return { events: [{ title: hints.caseId, dayOfWeek: 1, periodStart: 1, periodEnd: 2 }] };',
+      '}',
+    ].join('\n');
+    const good = await runSandboxChecks(schoolRepo('d2-multi-ok', source, {
+      'case-a': { minEvents: 1, events: [event('case-a')] },
+      'case-b': { minEvents: 1, events: [event('case-b')] },
+    }));
+    assert.equal(good.passed, true, errorsText(good.errors));
+    assert.match(good.toText(), /用例 case-a/);
+    assert.match(good.toText(), /用例 case-b/);
+
+    const bad = await runSandboxChecks(schoolRepo('d2-multi-bad', source, {
+      'case-a': { minEvents: 1, events: [event('case-a')] },
+      'case-b': { minEvents: 1, events: [event('别的课')] },
+    }));
+    assert.equal(bad.errors.length, 1, errorsText(bad.errors));
+    assert.match(bad.errors[0], /case-b/);
+  });
+
+  test('fixtures 只有不带 input 的 JSON → 失败', async () => {
+    const dir = schoolRepo('d2-nocase', parserOf([]), {});
+    writeFileSync(join(dir, 'presets', 'schools', 'usts', 'fixtures', 'notes.json'), '{"note":"说明"}');
+    const report = await runSandboxChecks(dir);
+    assert.equal(report.passed, false);
+    assert.match(errorsText(report.errors), /schools\/usts\/parse\.js.*没有合法的一致性用例/);
+  });
+
+  test('expect.maxEvents 生效：超过失败，等于通过', async () => {
+    const events = [event('甲'), event('乙')];
+    const over = await runSandboxChecks(schoolRepo('d2-max', parserOf(events), { one: { minEvents: 0, maxEvents: 1 } }));
+    assert.equal(over.passed, false);
+    assert.match(errorsText(over.errors), /至多 1 条，实际 2 条/);
+
+    const equal = await runSandboxChecks(schoolRepo('d2-max-ok', parserOf(events), { one: { minEvents: 0, maxEvents: 2 } }));
+    assert.equal(equal.passed, true, errorsText(equal.errors));
+  });
+
+  test('期望声明为 [] 但有产出 → 失败', async () => {
+    const report = await runSandboxChecks(schoolRepo('d2-empty', parserOf([event('甲')]), { one: { minEvents: 0, events: [] } }));
+    assert.equal(report.passed, false);
+    assert.match(errorsText(report.errors), /第 1 条不同（实际 1 条、期望 0 条）/);
+  });
+
+  test('不一致时报出正确的条目序号', async () => {
+    const three = [event('甲'), event('乙'), event('丙')];
+    const cases = [
+      ['首条不同', three, [event('子'), event('乙'), event('丙')], 1],
+      ['中间不同', three, [event('甲'), event('丑'), event('丙')], 2],
+      ['多出一条', three, three.slice(0, 2), 3],
+      ['少了一条', three.slice(0, 2), three, 3],
+    ];
+    for (const [label, actual, expected, position] of cases) {
+      const report = await runSandboxChecks(schoolRepo('d2-index', parserOf(actual), { one: { minEvents: 0, events: expected } }));
+      assert.equal(report.passed, false, label);
+      assert.match(errorsText(report.errors), new RegExp(`第 ${position} 条不同`), label);
+    }
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/* 13. 结构残缺的配置：报可读错误，不抛异常                                */
+/* ------------------------------------------------------------------ */
+
+describe('结构残缺的配置不抛异常', () => {
+  function checkEdited(kind, edit) {
+    const dir = writeValidRepo(makeRepoFixture('broken'));
+    writeSnapshot(dir);
+    editJson(
+      kind === 'school'
+        ? join(dir, 'presets', 'schools', 'usts', 'school.json')
+        : join(dir, 'presets', 'systems', 'jwglxt', 'system.json'),
+      edit,
+    );
+    const result = runChecks(dir, { snapshot: true });
+    assert.equal(result.passed, false);
+    return errorsText(result.errors);
+  }
+
+  test('节次缺 start / end', () => {
+    for (const key of ['start', 'end']) {
+      const text = checkEdited('school', (doc) => { delete doc.timetable.periods[1][key]; });
+      assert.match(text, new RegExp(`schools/usts/school\\.json.*periods.*缺少必填字段 "${key}"`));
+    }
+  });
+
+  test('periods 含 null', () => {
+    const text = checkEdited('school', (doc) => { doc.timetable.periods[1] = null; });
+    assert.match(text, /schools\/usts\/school\.json Schema：.*periods.*类型应为 object/);
+  });
+
+  test('timetable 为 null', () => {
+    const text = checkEdited('school', (doc) => { doc.timetable = null; });
+    assert.match(text, /schools\/usts\/school\.json Schema：.*timetable.*类型应为 object/);
+  });
+
+  test('login.entryPath 非字符串（学校级与系统级）', () => {
+    for (const value of [123, null, ['/a']]) {
+      const school = checkEdited('school', (doc) => { doc.login = { entryPath: value }; });
+      assert.match(school, /schools\/usts\/school\.json Schema：.*entryPath.*类型应为 string/);
+      const system = checkEdited('system', (doc) => { doc.login.entryPath = value; });
+      assert.match(system, /systems\/jwglxt\/system\.json Schema：.*entryPath.*类型应为 string/);
+    }
+  });
+
+  test('学校 detect.markers 非法正则报错', () => {
+    const text = checkEdited('school', (doc) => { doc.detect = { markers: ['usts', '([unclosed'] }; });
+    assert.match(text, /schools\/usts\/school\.json：detect\.markers 中的 "\(\[unclosed" 不是合法正则/);
+  });
+
+  test('两个学校 timetable.id 重复报错', () => {
+    const dir = writeValidRepo(makeRepoFixture('dup-timetable'));
+    const schoolDir = writeSchool(dir, 'njupt', { meta: { id: 'njupt', name: '南京邮电大学', system: 'jwglxt' } });
+    editJson(join(schoolDir, 'school.json'), (doc) => { doc.timetable.id = 'usts'; });
+    const result = runChecks(dir, { version: false });
+    assert.equal(result.passed, false);
+    assert.match(errorsText(result.errors), /timetable\.id "usts" 与 presets\/schools\/njupt\/school\.json 重复/);
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/* 14. 注释剥离：字面量不能藏住代码                                       */
+/* ------------------------------------------------------------------ */
+
+describe('注释剥离', () => {
+  /** 先真实执行样本，确认 fetch 会被调用，再断言剥离后仍看得见。 */
+  function assertVisible(label, source) {
+    let calls = 0;
+    runInNewContext(source, { fetch: () => { calls += 1; } });
+    assert.equal(calls, 1, `${label}：样本本身应执行到 fetch`);
+    assert.match(stripComments(source), /\bfetch\b/, `${label}：fetch 被当作注释抹掉了`);
+  }
+
+  const lineWidths = (text) => text.split('\n').map((line) => line.length);
+
+  test('真正的注释被抹掉，行号与每行长度不变', () => {
+    const source = [
+      '/** fetch',
+      ' *  net 中文 */ const a = 1; // fetch',
+      'const b = 8 /* fetch */ / 2; // fetch "未闭合',
+      '',
+      'const c = 8 / 2 / 1; /* fetch */ const d = a;',
+      'const e = /[/*]/; // fetch',
+      'const f = `${a /* fetch */}`; // fetch',
+      'const g = (a) / 2;',
+      '// fetch',
+    ].join('\n');
+    const out = stripComments(source);
+    assert.doesNotMatch(out, /fetch|net/);
+    assert.deepEqual(lineWidths(out), lineWidths(source));
+    for (const code of ['const a = 1;', '/ 2;', 'const c = 8 / 2 / 1;', 'const d = a;', 'const e = /[/*]/;', 'const g = (a) / 2;']) {
+      assert.ok(out.includes(code), `代码应原样保留：${code}`);
+    }
+  });
+
+  test('CRLF 源码的行号不变，未闭合块注释抹到文件尾', () => {
+    const source = 'const a = 1; // fetch\r\nconst b = 2; /* fetch\r\nfetch';
+    const out = stripComments(source);
+    assert.doesNotMatch(out, /fetch/);
+    assert.deepEqual(lineWidths(out), lineWidths(source));
+  });
+
+  test('字符串 / 模板 / 正则里的注释符不能藏代码', () => {
+    const samples = {
+      双引号: 'const a = "/*"; fetch(1); const b = "*/";',
+      单引号行注释: "const a = '//'; fetch(1);",
+      转义引号: 'const a = "\\"/*"; fetch(1); const b = "*/";',
+      字符串续行: "const a = 'x\\\n/*'; fetch(1); const b = '*/';",
+      模板: 'const a = `/*`; fetch(1); const b = `*/`;',
+      跨行模板: 'const a = `\n//`; fetch(1);',
+      嵌套模板: 'const a = `${`/*${1}`}`; fetch(1); const b = `*/`;',
+      插值里的对象: "const a = `${({ x: '}' }).x}/*`; fetch(1); const b = `*/`;",
+      转义插值: 'const a = `\\${/*`; fetch(1); const b = `*/`;',
+      正则字符类: 'const a = /[/*]/; fetch(1); const b = /[*/]/;',
+      正则双斜杠: 'const a = /[//]/; fetch(1);',
+      正则里的引号: 'const a = /"/; fetch(1); const b = /"/;',
+      箭头函数正则: 'const a = () => /[/*]/; fetch(1); const b = /[*/]/;',
+      关键字后的正则: 'const a = typeof /[/*]/; fetch(1); const b = /[*/]/;',
+    };
+    for (const [label, source] of Object.entries(samples)) assertVisible(label, source);
+  });
+
+  test('无法就地判断含义的 / 不能藏代码', () => {
+    const samples = {
+      右圆括号后的正则: "if (1) /[/*]/.test(''); fetch(1); /[*/]/.test('');",
+      右圆括号后的除号: 'const a = (8) / 2; const b = "/*"; fetch(1); const c = "*/";',
+      右方括号: 'const a = [8]; a[0] / 1; const b = "/*"; fetch(1); const c = "*/";',
+      右花括号: '{} /[/*]/; fetch(1); /[*/]/;',
+      自增: 'let i = 8, g = 1; i++ / g; const b = "/*"; fetch(1); const c = "*/";',
+      自减: 'let i = 8, g = 1; i-- / g; const b = "/*"; fetch(1); const c = "*/";',
+      of: "for (const x of /[/*]/[Symbol.split]('ab')) fetch(x); /[*/]/;",
+      续行字符串: 'const a = (8) / 2 + "x\\\n/*"; fetch(1); const b = "*/";',
+      插值内的除号: 'const a = `${(4) / 2}/*`; fetch(1); const b = `*/`;',
+      名为关键字的属性: 'const o = { in: 4 }; o.in / "//*"; fetch(1); "*/";',
+      名为关键字的私有字段: 'class A { #in = 4; f() { return this.#in / "//*"; } } fetch(1); "*/";',
+      隔着注释的属性: 'const o = { in: 4 }; o.// c\nin / "//*"; fetch(1); "*/";',
+      正则之后的除号: 'const a = /a/ / "//*"; fetch(1); "*/";',
+    };
+    for (const [label, source] of Object.entries(samples)) assertVisible(label, source);
+  });
+
+  test('行注释以 \\r、\\u2028、\\u2029 结束', () => {
+    for (const end of ['\r', '\u2028', '\u2029']) assertVisible(JSON.stringify(end), `// 注释${end}fetch(1);`);
+  });
+
+  // 每条各自成例，便于定位剩余的绕过写法
+  const BYPASSES = {
+    'yield 之后的正则': 'function* g() { yield /[/*]/; fetch(1); /[*/]/; } [...g()];',
+    'await 之后的正则': 'async function f() { await /[/*]/.test(fetch(1)); /[*/]/; } f();',
+    'instanceof 之后的正则': 'try { 1 instanceof /[/*]/[fetch(1)]; /[*/]/; } catch {}',
+    'extends 之后的正则': 'try { class A extends /[/*]/[fetch(1)] {} /[*/]/; } catch {}',
+    'continue 换行后的正则': 'for (const x of [1]) { if (!x) continue\n/[/*]/; fetch(1); /[*/]/; }',
+    'break 换行后的正则': 'for (const x of [1]) { if (!x) break\n/[/*]/; fetch(1); /[*/]/; }',
+    'debugger 换行后的正则': 'debugger\n/[/*]/; fetch(1); /[*/]/;',
+    '展开运算符后的正则': "[.../[/*]/[Symbol.split]('ab')]; fetch(1); /[*/]/;",
+    '展开运算符后的 typeof': '[...typeof /[/*]/]; fetch(1); /[*/]/;',
+    '小数点数字后的 in': '1. in /[/*]/; fetch(1); /[*/]/;',
+    '歧义行的字符串含 \\u2028': 'const a = (1) / 2 + "\u2028/*"; fetch(1); "*/";',
+    '转义标识符以关键字结尾': 'var \\u{61}in = 4; \\u{61}in / "//*"; fetch(1); "*/";',
+    'hashbang 行里的块注释符': '#!/*\nfetch(1);\n/* */',
+  };
+  for (const [label, source] of Object.entries(BYPASSES)) {
+    test(`不能藏代码：${label}`, () => assertVisible(label, source));
+  }
+
+  function scan(body) {
+    const dir = writeValidRepo(makeRepoFixture('strip-scan'), { withParser: true, fixtures: { page: true, events: true } });
+    writeFileSync(join(dir, 'presets', 'systems', 'jwglxt', 'parse.js'), [
+      'export function parse({ html }) {',
+      ...body,
+      '  return { events: [] };',
+      '}',
+    ].join('\n'));
+    return runChecks(dir, { version: false });
+  }
+
+  test('静态扫描按正确行号命中藏在字面量之间的 fetch', () => {
+    const result = scan(['  /* 说明', '     fetch */', '  const a = "/*"; fetch(html); const b = "*/";']);
+    assert.equal(result.errors.length, 1, errorsText(result.errors));
+    assert.match(result.errors[0], /parse\.js:4 命中禁用模式 fetch/);
+  });
+
+  test('global 与不带括号的 fetch 引用命中', () => {
+    assert.match(errorsText(scan(['  const g = global;']).errors), /parse\.js:2 命中禁用模式 globalThis \/ global/);
+    assert.match(errorsText(scan(['  const f = fetch;']).errors), /parse\.js:2 命中禁用模式 fetch/);
+  });
+
+  test('Unicode 转义与跨行书写同样命中，并给出行号', () => {
+    const escaped = scan(['  f\\u0065tch(html);', '  \\u{67}lobal.x;']);
+    assert.match(errorsText(escaped.errors), /parse\.js:\d+ 命中禁用模式 fetch\(/);
+    assert.match(errorsText(escaped.errors), /命中禁用模式 globalThis/);
+    const split = scan(['  while', '    (true) {}']);
+    assert.match(errorsText(split.errors), /命中禁用模式 while\(true\)/);
+  });
+
+  test('除法与正则后的注释不误报', () => {
+    const result = scan([
+      '  const half = html.length / 2; // fetch',
+      '  const text = html.replace(/\\/\\*/g, ""); /* net */',
+      '  const globalIndex = half / 2; /* global */',
+    ]);
+    assert.equal(result.passed, true, errorsText(result.errors));
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/* 15. 沙箱边界                                                         */
+/* ------------------------------------------------------------------ */
+
+describe('沙箱边界', () => {
+  function runSource(source, { dirName = 'adapter', ...options } = {}) {
+    const dir = join(makeRepoFixture('sandbox-edge'), dirName);
+    mkdirSync(dir);
+    writeFileSync(join(dir, 'parse.js'), source);
+    return runAdapterSandbox({ adapterPath: join(dir, 'parse.js'), ...options });
+  }
+  const eventSource = (fields) => (
+    `export function parse() { return { events: [{ title: "甲", dayOfWeek: 1, periodStart: 3, periodEnd: 4, ${fields} }] }; }\n`
+  );
+
+  test('注册 SIGTERM 处理函数并忙等仍按时终止', async () => {
+    // 忙等有上限：终止失效时用例失败，而不是整套测试挂死
+    const result = await runSource([
+      'export function parse() {',
+      '  process.on("SIGTERM", () => {});',
+      '  const end = Date.now() + 4000;',
+      '  while (Date.now() < end) {}',
+      '  return { events: [] };',
+      '}',
+    ].join('\n'), { timeoutMs: 500 });
+    assert.equal(result.ok, false);
+    assert.equal(result.error.code, 'SANDBOX_TIMEOUT', JSON.stringify(result.error));
+    assert.ok(result.meta.durationMs < 3000, `应按时终止，实际 ${result.meta.durationMs}ms`);
+  });
+
+  test('输出过大返回 SANDBOX_OUTPUT_TOO_LARGE', async () => {
+    const result = await runSource(eventSource(`room: "x".repeat(${SANDBOX_LIMITS.maxOutputBytes + 1})`));
+    assert.equal(result.ok, false);
+    assert.equal(result.error.code, 'SANDBOX_OUTPUT_TOO_LARGE', JSON.stringify(result.error).slice(0, 300));
+  });
+
+  test('事件字段类型或范围非法返回 ADAPTER_BAD_EVENT 并指明字段', async () => {
+    const bad = [
+      ['title', '1'], ['title', '""'],
+      ['dayOfWeek', '0'], ['dayOfWeek', '8'], ['dayOfWeek', '"1"'], ['dayOfWeek', '1.5'],
+      ['periodStart', '0'], ['periodStart', 'NaN'],
+      ['periodEnd', '2'], ['periodEnd', '"4"'],
+      ['room', '101'], ['teacher', 'null'],
+      ['weeks', '"1-16"'], ['weeks', '[0]'], ['weeks', '["1"]'],
+    ];
+    const results = await Promise.all(bad.map(([key, value]) => runSource(eventSource(`${key}: ${value}`))));
+    results.forEach((result, index) => {
+      const [key, value] = bad[index];
+      assert.equal(result.error?.code, 'ADAPTER_BAD_EVENT', `${key}: ${value}`);
+      assert.ok(result.error.message.includes(key), result.error.message);
+    });
+  });
+
+  test('BigInt 字段返回 ADAPTER_BAD_EVENT', async () => {
+    const result = await runSource(eventSource('dayOfWeek: 1n'));
+    assert.equal(result.error?.code, 'ADAPTER_BAD_EVENT', JSON.stringify(result.error));
+  });
+
+  test('weeks 含空位返回 ADAPTER_BAD_EVENT', async () => {
+    const result = await runSource(eventSource('weeks: [1, , 3]'));
+    assert.equal(result.error?.code, 'ADAPTER_BAD_EVENT', JSON.stringify(result.events));
+  });
+
+  test('边界取值与省略的可选字段通过', async () => {
+    const result = await runSource(eventSource('dayOfWeek: 7, periodEnd: 3, weeks: []'));
+    assert.equal(result.ok, true, JSON.stringify(result.error));
+    assert.deepEqual(result.events, [{ title: '甲', dayOfWeek: 7, periodStart: 3, periodEnd: 3, weeks: [] }]);
+  });
+
+  test('适配器路径含 #、空格与 % 能运行', async () => {
+    const result = await runSource(eventSource('room: ""'), { dirName: 'a #b %41 目录' });
+    assert.equal(result.ok, true, JSON.stringify(result.error));
+    assert.equal(result.events.length, 1);
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/* 16. 快照时间、原文切取与命令行入口                                     */
+/* ------------------------------------------------------------------ */
+
+describe('快照时间、原文切取与命令行入口', () => {
+  const VERSION_AT = '2026-03-01T00:00:00.000Z';
+
+  test('resolveGeneratedAt 优先级：at ＞ sourceDateEpoch ＞ versionGeneratedAt ＞ 当前时间', () => {
+    const all = { at: '2026-02-01T08:00:00+08:00', sourceDateEpoch: '1767225600', versionGeneratedAt: VERSION_AT };
+    assert.equal(resolveGeneratedAt(all), '2026-02-01T00:00:00.000Z');
+    assert.equal(resolveGeneratedAt({ ...all, at: undefined }), AT);
+    assert.equal(resolveGeneratedAt({ ...all, at: undefined, sourceDateEpoch: '0' }), '1970-01-01T00:00:00.000Z');
+    assert.equal(resolveGeneratedAt({ versionGeneratedAt: VERSION_AT }), VERSION_AT);
+    assert.equal(resolveGeneratedAt({ at: '', sourceDateEpoch: '', versionGeneratedAt: VERSION_AT }), VERSION_AT);
+    const start = Date.now();
+    const now = Date.parse(resolveGeneratedAt());
+    assert.ok(now >= start && now <= Date.now(), '都没有时取当前时间');
+  });
+
+  test('resolveGeneratedAt 遇到非法值抛错，不落到下一级', () => {
+    assert.throws(() => resolveGeneratedAt({ at: '不是时间', versionGeneratedAt: VERSION_AT }), /--at/);
+    assert.throws(() => resolveGeneratedAt({ sourceDateEpoch: 'abc', versionGeneratedAt: VERSION_AT }), /SOURCE_DATE_EPOCH/);
+    assert.throws(() => resolveGeneratedAt({ versionGeneratedAt: '不是时间' }), /version\.json/);
+  });
+
+  test('tags 里含 "timetable" 时仍取对作息原文', () => {
+    const dir = writeValidRepo(makeRepoFixture('tags-timetable'));
+    const file = join(dir, 'presets', 'schools', 'usts', 'school.json');
+    const plain = extractTimetableText(readFileSync(file, 'utf8'));
+    editJson(file, (doc) => {
+      const { timetable } = doc;
+      delete doc.timetable;
+      Object.assign(doc, { tags: ['timetable', '"timetable": {'], timetable });
+    });
+    assert.equal(extractTimetableText(readFileSync(file, 'utf8')), plain);
+    const { snapshot } = buildSnapshot({ root: dir, generatedAt: AT });
+    assert.equal(snapshot.sources.timetables.find((item) => item.id === 'usts').sha256, sha256(plain));
+  });
+
+  test('index.schools 只在有学校级解析器时带 parserPath', () => {
+    const dir = writeValidRepo(makeRepoFixture('school-parser-path'));
+    writeSchoolParser(dir, 'export function parse({ html }) { return { events: [] }; }\n', { one: { minEvents: 0, events: [] } });
+    const { index } = writeSnapshot(dir);
+    assert.equal(index.schools.find((school) => school.id === 'usts').parserPath, 'presets/schools/usts/parse.js');
+    assert.equal(Object.hasOwn(index.schools.find((school) => school.id === 'default'), 'parserPath'), false);
+    const result = runChecks(dir, { snapshot: true });
+    assert.equal(result.passed, true, errorsText(result.errors));
+  });
+
+  function runScript(root, script, args = []) {
+    const env = { ...process.env };
+    delete env.SOURCE_DATE_EPOCH;
+    return spawnSync(process.execPath, [join(root, 'scripts', script), ...args], { env, encoding: 'utf8' });
+  }
+
+  test('通过符号链接目录执行脚本会真正运行', () => {
+    const link = join(makeRepoFixture('symlink'), 'repo');
+    symlinkSync(REPO_ROOT, link, 'junction');
+    const validate = runScript(link, 'validate.mjs');
+    assert.equal(validate.status, 0, validate.stderr);
+    assert.match(validate.stdout, /全部校验通过/);
+    const snapshot = runScript(link, 'snapshot.mjs', ['--dry-run']);
+    assert.equal(snapshot.status, 0, snapshot.stderr);
+    assert.match(snapshot.stdout, /内容哈希：sha256:[0-9a-f]{64}/);
+  });
+
+  test('不设 SOURCE_DATE_EPOCH 时 dry-run 的哈希与已提交快照相同', () => {
+    const { version } = JSON.parse(readFileSync(join(REPO_ROOT, 'version.json'), 'utf8'));
+    const committed = JSON.parse(readFileSync(join(REPO_ROOT, 'snapshot', `presets-${version}.json`), 'utf8'));
+    const result = runScript(REPO_ROOT, 'snapshot.mjs', ['--dry-run']);
+    assert.equal(result.status, 0, result.stderr);
+    assert.ok(result.stdout.includes(committed.hash), result.stdout);
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/* 17. 快照正文                                                          */
+/* ------------------------------------------------------------------ */
+
+describe('快照 sources 的正文', () => {
+  const readSource = (...parts) => JSON.parse(readFileSync(join(REPO_ROOT, 'presets', ...parts), 'utf8'));
+  const committedSnapshot = () => {
+    const { version } = JSON.parse(readFileSync(join(REPO_ROOT, 'version.json'), 'utf8'));
+    return JSON.parse(readFileSync(join(REPO_ROOT, 'snapshot', `presets-${version}.json`), 'utf8'));
+  };
+
+  test('已提交快照的作息正文与 school.json 的 timetable 深度相等，id / path / sha256 仍在', () => {
+    const { timetables } = committedSnapshot().sources;
+    const dirNames = listDirs(join(REPO_ROOT, 'presets', 'schools'));
+    assert.equal(timetables.length, dirNames.length);
+    for (const dirName of dirNames) {
+      const { timetable } = readSource('schools', dirName, 'school.json');
+      const entry = timetables.find((item) => item.id === timetable.id);
+      assert.ok(entry, `缺少作息 ${timetable.id}`);
+      const { path, sha256: hash, ...body } = entry;
+      assert.deepEqual(body, timetable);
+      assert.equal(path, `presets/schools/${dirName}/timetable.json`);
+      assert.match(hash, /^sha256:[0-9a-f]{64}$/);
+    }
+  });
+
+  test('已提交快照的系统正文与 system.json 一致，id / path / sha256 仍在', () => {
+    const { systems } = committedSnapshot().sources;
+    const ids = listDirs(join(REPO_ROOT, 'presets', 'systems'));
+    assert.equal(systems.length, ids.length);
+    for (const id of ids) {
+      const doc = readSource('systems', id, 'system.json');
+      const entry = systems.find((item) => item.id === id);
+      assert.ok(entry, `缺少系统 ${id}`);
+      const { path, sha256: hash, ...body } = entry;
+      assert.deepEqual(body, {
+        id,
+        name: doc.name,
+        entryPath: doc.login.entryPath,
+        hint: doc.login.hint,
+        detect: doc.detect,
+      });
+      assert.equal(path, `presets/systems/${id}/system.json`);
+      assert.match(hash, /^sha256:[0-9a-f]{64}$/);
+    }
+  });
+
+  test('系统按识别优先级排序，与目录读取顺序无关', () => {
+    const expected = ['jwglxt', 'qzdatasource', 'urp', 'other'];
+    const schools = compileSchools(REPO_ROOT);
+    const systems = compileSystems(REPO_ROOT);
+    const base = buildSources({ schools, systems }).sources;
+    assert.deepEqual(base.systems.map((item) => item.id), expected);
+    for (let shift = 0; shift < systems.length; shift += 1) {
+      const rotated = [...systems.slice(shift), ...systems.slice(0, shift)];
+      for (const order of [rotated, [...rotated].reverse()]) {
+        const { sources } = buildSources({ schools: [...schools].reverse(), systems: order });
+        assert.deepEqual(sources, base, `读取顺序 ${order.map((item) => item.id).join(', ')}`);
+      }
+    }
+    assert.deepEqual(committedSnapshot().sources.systems.map((item) => item.id), expected);
+  });
+
+  test('未在 SCHOOL_SYSTEM_IDS 中的系统排在最后', () => {
+    const dir = writeValidRepo(makeRepoFixture('body-unknown'));
+    for (const id of ['zeta', 'alpha']) {
+      const systemDir = join(dir, 'presets', 'systems', id);
+      mkdirSync(systemDir, { recursive: true });
+      writeFileSync(join(systemDir, 'system.json'), JSON.stringify({ ...VALID_SYSTEMS.urp.doc, id }, null, 2));
+    }
+    const expected = ['jwglxt', 'qzdatasource', 'urp', 'other', 'alpha', 'zeta'];
+    const systems = compileSystems(dir);
+    for (const order of [systems, [...systems].reverse()]) {
+      const { sources } = buildSources({ schools: compileSchools(dir), systems: order });
+      assert.deepEqual(sources.systems.map((item) => item.id), expected);
+    }
+  });
+
+  /** 改写快照并重算 hash，返回校验结果。 */
+  function checkTampered(label, edit) {
+    const dir = writeValidRepo(makeRepoFixture(label));
+    const { version } = writeSnapshot(dir);
+    const before = runChecks(dir, { snapshot: true });
+    assert.equal(before.passed, true, errorsText(before.errors));
+    editJson(join(dir, 'snapshot', `presets-${version}.json`), (snapshot) => {
+      edit(snapshot.sources);
+      const { hash, ...unsigned } = snapshot;
+      snapshot.hash = sha256(canonicalJson(unsigned));
+      assert.notEqual(snapshot.hash, hash, '改动应影响 hash');
+    });
+    const result = runChecks(dir, { snapshot: true });
+    assert.equal(result.passed, false, '改写后的快照应校验失败');
+    assert.doesNotMatch(errorsText(result.errors), /hash 与内容不一致/);
+    return errorsText(result.errors);
+  }
+  const usts = (sources) => sources.timetables.find((item) => item.id === 'usts');
+  const jwglxt = (sources) => sources.systems.find((item) => item.id === 'jwglxt');
+
+  for (const [title, edit] of [
+    ['作息某节 start', (sources) => { usts(sources).periods[0].start = '08:01'; }],
+    ['作息 name', (sources) => { usts(sources).name = '别的学校'; }],
+    ['系统 entryPath', (sources) => { jwglxt(sources).entryPath = '/other/'; }],
+    ['系统 hint', (sources) => { jwglxt(sources).hint = '别的提示'; }],
+    ['系统 detect', (sources) => { jwglxt(sources).detect.markers.push('extra'); }],
+    ['系统顺序', (sources) => { sources.systems.reverse(); }],
+  ]) {
+    test(`手改${title}并重算 hash 仍失败`, () => {
+      assert.match(checkTampered('body-tamper', edit), /用当前目录重算快照与提交内容不一致/);
+    });
+  }
+
+  for (const [key, pick] of [['periods', usts], ['detect', jwglxt]]) {
+    test(`正文缺少 ${key} 时 Schema 失败`, () => {
+      const text = checkTampered('body-missing', (sources) => { delete pick(sources)[key]; });
+      assert.match(text, new RegExp(`Schema：.*缺少必填字段 "${key}"`));
+    });
+  }
+
+  test('school.json 的 timetable.source 为空串时失败', () => {
+    const dir = writeValidRepo(makeRepoFixture('body-source'));
+    editJson(join(dir, 'presets', 'schools', 'usts', 'school.json'), (doc) => { doc.timetable.source = ''; });
+    const result = runChecks(dir);
+    assert.equal(result.passed, false);
+    assert.match(errorsText(result.errors), /schools\/usts\/school\.json.*source/);
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/* 18. 正方示例解析器                                                     */
+/* ------------------------------------------------------------------ */
+
+describe('正方示例解析器的格子语义', () => {
+  /** 在沙箱里解析若干格子，返回 [标题, 星期, 起始节, 结束节]。 */
+  async function parseCells(...cells) {
+    const result = await runAdapterSandbox({
+      adapterPath: join(REPO_ROOT, 'presets', 'systems', 'jwglxt', 'parse.js'),
+      input: { html: `<table id="kbtable"><tr>${cells.join('')}</tr></table>`, url: 'https://example.edu/', hints: {} },
+    });
+    assert.equal(result.ok, true, JSON.stringify(result.error));
+    return result.events.map((event) => [event.title, event.dayOfWeek, event.periodStart, event.periodEnd]);
+  }
+
+  test('id="1-3" rowspan="2" 为周一第 3-4 节', async () => {
+    assert.deepEqual(await parseCells('<td id="1-3" rowspan="2">甲</td>'), [['甲', 1, 3, 4]]);
+  });
+
+  test('没有 rowspan 时为单节', async () => {
+    assert.deepEqual(await parseCells('<td id="7-11">甲</td>'), [['甲', 7, 11, 11]]);
+  });
+
+  test('日为 0 或 8 的格子忽略', async () => {
+    assert.deepEqual(
+      await parseCells('<td id="0-1">甲</td>', '<td id="8-1">乙</td>', '<td id="1-1">丙</td>', '<td id="7-1">丁</td>'),
+      [['丙', 1, 1, 1], ['丁', 7, 1, 1]],
+    );
+  });
+
+  test('空格子忽略，且不影响后面的格子', async () => {
+    assert.deepEqual(
+      await parseCells('<td id="1-1"></td>', '<td id="2-1" rowspan="2"> &nbsp; </td>', '<td id="3-1"><br></td>', '<td id="4-1">甲</td>'),
+      [['甲', 4, 1, 1]],
+    );
+  });
+
+  test('属性顺序与引号种类不影响结果', async () => {
+    assert.deepEqual(
+      await parseCells(
+        '<td id="1-3" rowspan="2">甲</td>',
+        '<td rowspan="2" id="2-3">乙</td>',
+        "<td id='3-3' rowspan='2'>丙</td>",
+        "<td class='kb' rowspan='2' id='4-3'>丁</td>",
+        '<td rowspan="2" class="kb" id=\'5-3\'>戊</td>',
+      ),
+      [['甲', 1, 3, 4], ['乙', 2, 3, 4], ['丙', 3, 3, 4], ['丁', 4, 3, 4], ['戊', 5, 3, 4]],
+    );
   });
 });

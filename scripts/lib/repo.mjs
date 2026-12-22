@@ -17,6 +17,9 @@
 import { readFileSync, readdirSync, existsSync, statSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 
+/** 主项目约定的教务系统 id；顺序即客户端的识别优先级。 */
+export const SCHOOL_SYSTEM_IDS = ['jwglxt', 'qzdatasource', 'urp', 'other'];
+
 /** school.json 里「覆盖」语义的键（原 config.json 的键白名单）。 */
 export const SCHOOL_OVERRIDE_KEYS = ['system', 'login', 'params', 'detect'];
 
@@ -125,7 +128,7 @@ export function schoolSystem(doc) {
   return doc?.system ?? null;
 }
 
-/** 学生生效的登录覆盖（school.json 的 login 键）。 */
+/** 学校生效的登录覆盖（school.json 的 login 键）。 */
 export function schoolLoginOverride(doc) {
   return doc?.login ?? {};
 }
@@ -148,6 +151,7 @@ export function buildIndex({ schools, systems, versionData, generatedAt }) {
         // configPath：合并后「覆盖配置」就是 school.json 自身（键名保留，避免消费方 breaking）。
         configPath: school.path,
         timetablePath: school.path,
+        ...(school.parserFile === undefined ? {} : { parserPath: school.parserPath }),
       };
     })
     .sort(byId);

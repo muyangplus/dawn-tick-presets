@@ -8,23 +8,43 @@
   "$defs": {
     "timetableEntry": {
       "type": "object",
-      "required": ["id", "path", "sha256"],
-      "description": "一条作息表来源。id 是作息表 id（学校 id），path 是学校配置文件路径，sha256 是**原始作息 JSON 文本**的内容哈希（合并进 school.json 前的字节不变，哈希也逐字节不变）。",
+      "required": ["id", "path", "sha256", "name", "periods"],
+      "description": "一条作息表来源，带正文（name / source / periods）。id 是作息表 id（学校 id），path 是学校配置文件路径，sha256 是**原始作息 JSON 文本**的内容哈希（合并进 school.json 前的字节不变，哈希也逐字节不变）。",
       "properties": {
         "id": { "type": "string", "minLength": 1 },
         "path": { "type": "string", "minLength": 1 },
-        "sha256": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" }
+        "sha256": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+        "name": { "type": "string", "minLength": 1 },
+        "source": { "type": "string", "minLength": 1 },
+        "periods": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["periodNo", "start", "end"],
+            "properties": {
+              "periodNo": { "type": "integer", "minimum": 1 },
+              "start": { "type": "string", "pattern": "^(?:[01]\\d|2[0-3]):[0-5]\\d$" },
+              "end": { "type": "string", "pattern": "^(?:[01]\\d|2[0-3]):[0-5]\\d$" }
+            },
+            "additionalProperties": false
+          }
+        }
       },
       "additionalProperties": false
     },
     "systemEntry": {
       "type": "object",
-      "required": ["id", "path", "sha256"],
-      "description": "一条教务系统来源。path 是**符号路径** presets/systems/<id>/system.json（历史契约，保持旧形状）；sha256 是 system.json 按旧扁平结构编译出的文本哈希。",
+      "required": ["id", "path", "sha256", "name", "entryPath", "hint", "detect"],
+      "description": "一条教务系统来源，带正文（name / entryPath / hint / detect）；数组顺序是客户端的识别优先级。path 是**符号路径** presets/systems/<id>/system.json（历史契约，保持旧形状）；sha256 是 system.json 按旧扁平结构编译出的文本哈希。",
       "properties": {
         "id": { "type": "string", "minLength": 1 },
         "path": { "type": "string", "minLength": 1 },
-        "sha256": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" }
+        "sha256": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+        "name": { "type": "string", "minLength": 1 },
+        "entryPath": { "type": "string", "pattern": "^/" },
+        "hint": { "type": "string", "minLength": 1 },
+        "detect": { "type": "object" }
       },
       "additionalProperties": false
     },
@@ -42,9 +62,10 @@
         "default": { "type": "boolean", "description": "true 表示没有专属作息时使用的通用作息。" },
         "configPath": {
           "type": ["string", "null"],
-          "description": "该校覆盖配置的路径，合并后就是 presets/schools/<dir>/school.json；没有任何覆盖（login/params/detect/config-system）时为 null。"
+          "description": "该校覆盖配置的路径，合并后恒为 presets/schools/<dir>/school.json；null 仅为兼容旧快照保留。"
         },
-        "timetablePath": { "type": "string", "minLength": 1 }
+        "timetablePath": { "type": "string", "minLength": 1 },
+        "parserPath": { "type": "string", "minLength": 1, "description": "学校级解析器路径；没有学校级 parse.js 时省略。" }
       },
       "additionalProperties": false
     },
@@ -70,7 +91,7 @@
   "properties": {
     "version": { "type": "string", "minLength": 1, "description": "与 version.json 的 version 一致。" },
     "schemaVersion": { "type": "integer", "minimum": 1, "description": "与 version.json 的 schemaVersion 一致。" },
-    "generatedAt": { "type": "string", "minLength": 1, "description": "生成时间（--at > SOURCE_DATE_EPOCH > 当前时间）。" },
+    "generatedAt": { "type": "string", "minLength": 1, "description": "生成时间（--at > SOURCE_DATE_EPOCH > version.json 的 generatedAt > 当前时间）。" },
     "sources": {
       "type": "object",
       "required": ["timetables", "systems", "adapters"],

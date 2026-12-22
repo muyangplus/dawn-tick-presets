@@ -7,8 +7,8 @@
  *   - 必须纯函数式返回：{ events: [{ title, dayOfWeek, periodStart, periodEnd, room, teacher, weeks }] }
  *   - 有 parse.js 就必须有 fixtures/（页面样本 + 期望事件）
  *
- * 本示例只做最小实现：从正方课表页的 kbtable 里抓取形如 id="1-2" 的格子，
- * 产出 1-2 条事件用于演示。生产级解析器请自行补齐周次解析、多时段合并等逻辑。
+ * 本示例只做最小实现：从正方课表页的网格里抓取形如 id="1-3" 的格子（星期一第 3 节起），
+ * 不解析周次与同格多门课。生产级解析器请自行补齐。
  */
 
 /** 从一段 HTML 里剥掉标签，返回纯文本（用于格子内容）。 */
@@ -24,19 +24,23 @@ function stripTags(fragment) {
 }
 
 /**
- * 按格子 id 提取事件。正方 kbtable 的格子 id 形如 "行-列"：
- *   行 1..N 对应「第 2*行-1 节 ~ 第 2*行 节」，列 1..7 对应星期一到星期日。
+ * 按格子 id 提取事件。正方网格的格子 id 是 "日-节"：
+ *   日 1..7 对应星期一到星期日，节是起始节次；rowspan 是连续占用的节数。
  */
 function collectCells(html) {
   const events = [];
-  const cellRe = /<td\b[^>]*\bid\s*=\s*["']\s*(\d{1,2})\s*[-_]\s*(\d{1,2})\s*["'][^>]*>([\s\S]*?)<\/td>/gi;
+  const cellRe = /<td\b([^>]*)>([\s\S]*?)<\/td>/gi;
   let match = cellRe.exec(html);
   while (match !== null) {
-    const row = Number(match[1]);
-    const dayOfWeek = Number(match[2]);
-    const text = stripTags(match[3]);
-    if (text !== '' && dayOfWeek >= 1 && dayOfWeek <= 7 && row >= 1) {
-      events.push({ dayOfWeek, periodStart: row * 2 - 1, periodEnd: row * 2, text });
+    const id = /(?:^|\s)id\s*=\s*["']\s*(\d{1,2})\s*[-_]\s*(\d{1,2})\s*["']/i.exec(match[1]);
+    const text = stripTags(match[2]);
+    if (id !== null && text !== '') {
+      const dayOfWeek = Number(id[1]);
+      const periodStart = Number(id[2]);
+      const span = Number(/(?:^|\s)rowspan\s*=\s*["']?\s*(\d{1,2})/i.exec(match[1])?.[1] ?? 1);
+      if (dayOfWeek >= 1 && dayOfWeek <= 7 && periodStart >= 1) {
+        events.push({ dayOfWeek, periodStart, periodEnd: periodStart + Math.max(span, 1) - 1, text });
+      }
     }
     match = cellRe.exec(html);
   }
@@ -66,10 +70,10 @@ function splitCellText(text) {
 }
 
 /**
- * @param {{ html: string, url: string, hints: object }} input
+ * @param {{ html: string }} input
  * @returns {{ events: Array<object> }}
  */
-export function parse({ html, url, hints }) {
+export function parse({ html }) {
   const events = [];
   for (const cell of collectCells(html)) {
     const { title, teacher, room } = splitCellText(cell.text);
@@ -84,9 +88,5 @@ export function parse({ html, url, hints }) {
       weeks: [],
     });
   }
-  if (Array.isArray(hints?.extraEvents)) {
-    for (const extra of hints.extraEvents) events.push(extra);
-  }
-  if (url === undefined) return { events: [] };
   return { events };
 }

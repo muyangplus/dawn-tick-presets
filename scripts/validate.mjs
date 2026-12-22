@@ -26,6 +26,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { validateSchema, formatPath } from './lib/schema.mjs';
 import { compileSystemConfig, compileSystemConfigText } from './lib/legacy.mjs';
 import {
+  SCHOOL_SYSTEM_IDS,
   SCHOOL_TOP_KEYS,
   SCHOOL_OVERRIDE_KEYS,
   repoRel,
@@ -35,7 +36,6 @@ import {
 import { buildSnapshot, canonicalJson, sha256 } from './snapshot.mjs';
 import { runAdapterSandbox, SANDBOX_LIMITS } from './sandbox-run.mjs';
 
-export const SCHOOL_SYSTEM_IDS = ['jwglxt', 'qzdatasource', 'urp', 'other'];
 export const SEMVER_RE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
 export const HHMM_RE = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
 
@@ -66,12 +66,12 @@ export const FORBIDDEN_PATTERNS = [
   { id: 'net', re: /\bnet\b/, label: 'net（外部请求）' },
   { id: 'http', re: /\bhttp\b/, label: 'http（外部请求）' },
   { id: 'https', re: /\bhttps\b/, label: 'https（外部请求）' },
-  { id: 'fetch', re: /fetch\s*\(/, label: 'fetch(（外部请求）' },
+  { id: 'fetch', re: /\bfetch\b/, label: 'fetch(（外部请求）' },
   { id: 'xhr', re: /XMLHttpRequest/, label: 'XMLHttpRequest（外部请求）' },
   { id: 'websocket', re: /WebSocket/, label: 'WebSocket（外部连接）' },
   { id: 'eval', re: /\beval\s*\(/, label: 'eval(（动态执行代码）' },
   { id: 'new-function', re: /new\s+Function/, label: 'new Function（动态执行代码）' },
-  { id: 'globalThis', re: /globalThis/, label: 'globalThis（逃逸全局作用域）' },
+  { id: 'globalThis', re: /\b(?:globalThis|global)\b/, label: 'globalThis / global（逃逸全局作用域）' },
   { id: 'function-ctor', re: /(?:^|[^.\w])Function\s*\(/, label: 'Function(（动态执行代码）' },
   { id: 'proto', re: /__proto__/, label: '__proto__（原型链污染）' },
   { id: 'constructor-index', re: /constructor\s*\[/, label: 'constructor[（原型链逃逸）' },
@@ -92,18 +92,115 @@ const YELLOW = '\u001b[33m';
 const BOLD = '\u001b[1m';
 const RESET = '\u001b[0m';
 
+/** 这些运算符之后的 / 必是正则字面量的开头；++ 与 -- 除外。 */
+const BEFORE_REGEX_RE = /(?:[(,=:[!&|?{;*%~^<>]|(?<!\+)\+|(?<!-)-)$/;
+/** 字符串、模板、数字或普通标识符之后的 / 必是除号。带转义或非 ASCII 字符的标识符不在此列。 */
+const BEFORE_DIVISION_RE = /(?:["'`]|(?<![\p{ID_Continue}$#\\}\u200c\u200d])(?!(?:await|break|case|continue|debugger|default|delete|do|else|extends|in|instanceof|new|of|return|throw|typeof|void|yield)$)[\w$]+)$/u;
+/** 行内出现这些内容时，无法保证下一行回到普通代码状态。 */
+const MAY_SPAN_LINES_RE = /[`\u2028\u2029]|\/\*|\$\{|\\\r?$|\r(?!$)/;
+
 /**
- * 把注释替换成等量空白（保留行号与列位置），避免中文注释里出现
- * 「net / fs」等词造成误报。字符串字面量不做特殊处理：
- * 解析器里出现这些词本身就可疑，宁可让贡献者改写法。
+ * 把注释替换成等量空白（保留行号与列位置），避免注释里出现「net / fs」等词造成误报。
+ *
+ * 逐字符区分字符串、模板与正则字面量：字面量里的注释起止符不是注释，按注释抹掉会
+ * 把夹在中间的代码一起藏起来。只在能确定 / 是除号或正则开头时按该含义处理，否则该行
+ * 剩余部分原样保留；剩余部分可能开启跨行结构时，后文全部原样保留。
+ * 宁可误报，不漏报。
  */
 export function stripComments(source) {
   const blank = (text) => text.replace(/[^\n]/g, ' ');
-  return source
-    .replace(/\/\*[\s\S]*?\*\//g, blank)
-    .split(/\r?\n/)
-    .map((line) => line.replace(/(^|[^:'"`\\])\/\/.*$/, (match, prefix) => prefix + blank(match.slice(prefix.length))))
-    .join('\n');
+  const lineEnd = (from) => {
+    const offset = source.slice(from).search(/[\n\r\u2028\u2029]/);
+    return offset === -1 ? source.length : from + offset;
+  };
+  /** 模板插值的花括号深度栈；栈顶归零时回到模板文本。 */
+  const templateDepths = [];
+  let out = '';
+  let code = ''; // 去掉注释后的已扫描代码，用来判断 / 的含义
+  let cursor = 0;
+
+  const keep = (end) => {
+    out += source.slice(cursor, end);
+    code += source.slice(cursor, end);
+    cursor = end;
+  };
+  /** 从 from 起读模板文本，返回结束位置（遇到 ${ 时压栈）。 */
+  const templateEnd = (from) => {
+    for (let index = from; index < source.length; index += 1) {
+      if (source[index] === '\\') index += 1;
+      else if (source[index] === '`') return index + 1;
+      else if (source[index] === '$' && source[index + 1] === '{') {
+        templateDepths.push(0);
+        return index + 2;
+      }
+    }
+    return source.length;
+  };
+  /** 单行字面量（字符串 / 正则）的结束位置；没有闭合时停在行尾。 */
+  const literalEnd = (from, close) => {
+    let inClass = false;
+    for (let index = from; index < source.length; index += 1) {
+      const char = source[index];
+      if (char === '\\') index += source.startsWith('\r\n', index + 1) ? 2 : 1;
+      else if (char === '\n') return index;
+      else if (close === '/' && char === '[') inClass = true;
+      else if (close === '/' && char === ']') inClass = false;
+      else if (char === close && !inClass) return index + 1;
+    }
+    return source.length;
+  };
+
+  if (source.startsWith('#!')) keep(lineEnd(0));
+  while (cursor < source.length) {
+    const char = source[cursor];
+    const next = source[cursor + 1];
+    if (char === '/' && (next === '/' || next === '*')) {
+      const close = next === '/' ? lineEnd(cursor) : source.indexOf('*/', cursor + 2);
+      const end = next === '/' ? close : close === -1 ? source.length : close + 2;
+      out += blank(source.slice(cursor, end));
+      cursor = end;
+    } else if (char === '"' || char === "'") {
+      keep(literalEnd(cursor + 1, char));
+    } else if (char === '`') {
+      keep(templateEnd(cursor + 1));
+    } else if (char === '/') {
+      const before = code.trimEnd();
+      if (before === '' || BEFORE_REGEX_RE.test(before)) {
+        keep(literalEnd(cursor + 1, '/'));
+      } else if (BEFORE_DIVISION_RE.test(before)) {
+        keep(cursor + 1);
+      } else {
+        const newline = source.indexOf('\n', cursor);
+        const end = newline === -1 ? source.length : newline;
+        if (templateDepths.length > 0 || MAY_SPAN_LINES_RE.test(source.slice(cursor, end))) {
+          return out + source.slice(cursor);
+        }
+        keep(end);
+      }
+    } else if (templateDepths.length > 0 && char === '{') {
+      templateDepths[templateDepths.length - 1] += 1;
+      keep(cursor + 1);
+    } else if (templateDepths.length > 0 && char === '}') {
+      if (templateDepths.at(-1) === 0) {
+        templateDepths.pop();
+        keep(templateEnd(cursor + 1));
+      } else {
+        templateDepths[templateDepths.length - 1] -= 1;
+        keep(cursor + 1);
+      }
+    } else {
+      keep(cursor + 1);
+    }
+  }
+  return out;
+}
+
+/** 还原 \u 转义的 ASCII 标识符字符，f\u0065tch 与 fetch 按同一个词匹配。 */
+function decodeAsciiEscapes(source) {
+  return source.replace(/\\u(?:\{0*([0-9a-f]{1,2})\}|00([0-9a-f]{2}))/gi, (escape, braced, fixed) => {
+    const char = String.fromCharCode(Number.parseInt(braced ?? fixed, 16));
+    return /[\w$]/.test(char) ? char : escape;
+  });
 }
 
 /** 收集校验结果的小工具。 */
@@ -237,6 +334,7 @@ export function checkTimetables(root, report) {
   }
   const docs = [];
   const seenIds = new Map();
+  const seenTimetableIds = new Map();
   for (const dirName of dirs) {
     const schoolDir = join(dir, dirName);
     const schoolFile = join(schoolDir, 'school.json');
@@ -263,6 +361,7 @@ export function checkTimetables(root, report) {
     const fixtureFiles = listFixtures(fixturesDir);
     const school = {
       dirName,
+      dir: schoolDir,
       prefix,
       doc,
       meta: doc,
@@ -272,7 +371,6 @@ export function checkTimetables(root, report) {
       parserFile: existsSync(join(schoolDir, 'parse.js')) ? join(schoolDir, 'parse.js') : undefined,
       fixturesDir,
       fixtureFiles,
-      xml: undefined,
     };
     docs.push(school);
 
@@ -321,6 +419,12 @@ export function checkTimetables(root, report) {
     }
 
     // --- 作息表：id / generic 语义 ---
+    if (timetable === null || typeof timetable !== 'object') continue; // schema 已报类型错误
+    if (seenTimetableIds.has(timetable.id)) {
+      section.fail(`${prefix}/school.json：timetable.id "${timetable.id}" 与 ${seenTimetableIds.get(timetable.id)} 重复`);
+    } else if (timetable.id !== undefined) {
+      seenTimetableIds.set(timetable.id, `${prefix}/school.json`);
+    }
     if (doc.generic === true && timetable.id !== 'default') {
       section.fail(`${prefix}/school.json：generic 为 true 时 timetable.id 必须是 "default"，实际是 "${timetable.id}"`);
     }
@@ -331,7 +435,11 @@ export function checkTimetables(root, report) {
       section.warn(`${prefix}/school.json：timetable.name "${timetable.name}" 与学校 name "${doc.name}" 不同`);
     }
 
-    const periods = Array.isArray(timetable.periods) ? timetable.periods : [];
+    // 结构不对的节次已由 schema 报错，语义检查只看完整的节次表
+    const wellFormed = Array.isArray(timetable.periods) && timetable.periods.every(
+      (period) => Number.isInteger(period?.periodNo) && typeof period.start === 'string' && typeof period.end === 'string',
+    );
+    const periods = wellFormed ? timetable.periods : [];
     const numbers = periods.map((period) => period.periodNo);
     const uniqueNumbers = new Set(numbers);
     if (uniqueNumbers.size !== numbers.length) {
@@ -390,7 +498,7 @@ export function checkTimetables(root, report) {
     // --- 覆盖语义：login / params / detect ---
     const loginOverride = schoolLoginOverride(doc);
     if (Object.keys(loginOverride).length > 0) {
-      if (loginOverride.entryPath !== undefined) {
+      if (typeof loginOverride.entryPath === 'string') {
         const value = loginOverride.entryPath;
         if (!value.startsWith('/')) {
           section.fail(`${prefix}/school.json：login.entryPath "${value}" 必须以 / 开头`);
@@ -401,14 +509,21 @@ export function checkTimetables(root, report) {
         }
       }
     }
-    if (doc.detect !== undefined) {
+    if (doc.detect !== null && typeof doc.detect === 'object') {
+      for (const pattern of Array.isArray(doc.detect.markers) ? doc.detect.markers : []) {
+        try {
+          new RegExp(pattern);
+        } catch (error) {
+          section.fail(`${prefix}/school.json：detect.markers 中的 "${pattern}" 不是合法正则（${error.message}）`);
+        }
+      }
       // detect 只做并集：这里只能追加，不能写 gridCellIdPatterns、也不能删系统级特征
       const additions = Object.entries(doc.detect)
         .map(([key, value]) => `${key}+${Array.isArray(value) ? value.length : 0}`)
         .join('、');
       section.ok(`${prefix}/school.json：detect 只做追加（${additions || '空'}），系统级特征不可删除`);
     }
-    if (doc.params !== undefined) {
+    if (doc.params !== null && typeof doc.params === 'object') {
       section.ok(`${prefix}/school.json：params ${Object.keys(doc.params).length} 项（附加到登录入口 query）`);
     }
     if (doc.system !== undefined && doc.system !== null && !SCHOOL_SYSTEM_IDS.includes(doc.system)) {
@@ -546,6 +661,7 @@ export function checkSystems(root, report) {
     const fixtureFiles = listFixtures(fixturesDir);
     const system = {
       dirName,
+      dir: systemDir,
       prefix,
       doc,
       meta: doc,
@@ -1119,17 +1235,22 @@ export function checkAdapters(root, report, systems = [], schools = []) {
   for (const file of parserFiles) {
     const name = rel(root, file);
     const raw = readFileSync(file, 'utf8');
-    const source = stripComments(raw);
-    const lines = source.split(/\r?\n/);
+    const source = decodeAsciiEscapes(stripComments(raw));
+    const lines = source.split('\n');
     let hits = 0;
-    lines.forEach((line, index) => {
-      for (const rule of FORBIDDEN_PATTERNS) {
-        if (rule.re.test(line)) {
-          hits += 1;
-          section.fail(`${name}:${index + 1} 命中禁用模式 ${rule.label}：${line.trim().slice(0, 100)}`);
-        }
+    for (const rule of FORBIDDEN_PATTERNS) {
+      // 整体匹配：调用可以跨行书写，如 while 与 (true) 分在两行
+      const hitLines = new Set(
+        [...source.matchAll(new RegExp(rule.re, 'g'))].map((match) => {
+          const start = match.index + match[0].search(/\S/);
+          return source.slice(0, start).split('\n').length;
+        }),
+      );
+      for (const lineNo of hitLines) {
+        hits += 1;
+        section.fail(`${name}:${lineNo} 命中禁用模式 ${rule.label}：${lines[lineNo - 1].trim().slice(0, 100)}`);
       }
-    });
+    }
     if (hits === 0) section.ok(`${name}：未命中任何禁用模式（0/${FORBIDDEN_PATTERNS.length}，已忽略注释）`);
 
     if (!ADAPTER_EXPORT_RE.test(source)) {
@@ -1162,45 +1283,53 @@ export async function checkAdapterSandbox(root, report, systems, cases, adapterF
       section.warn(`${rel(root, file)}：没有对应的学校 / 系统目录，跳过沙箱执行`);
       continue;
     }
-    // system 文档的 dir 是「presets/systems」下的目录名，school 文档的 dir 是绝对路径
-    const ownerDir = system !== undefined ? join(root, 'presets', 'systems', system.dirName) : school.dir;
-    const testCase = cases.find((item) => item.fixturesDir === join(ownerDir, 'fixtures'));
-    if (testCase === undefined) {
-      section.warn(`${rel(root, file)}：没有对应的 fixtures 一致性用例，跳过沙箱执行`);
+    const owner = system ?? school;
+    const testCases = cases.filter((item) => item.fixturesDir === join(owner.dir, 'fixtures'));
+    if (testCases.length === 0) {
+      section.fail(`${rel(root, file)}：fixtures/ 里没有合法的一致性用例（带 input / expect 的 .json），解析器未被执行`);
       continue;
     }
-    const html = readFileSync(join(testCase.fixturesDir, testCase.data.fixtures.page), 'utf8');
-    const result = await runAdapterSandbox({
-      adapterPath: file,
-      input: { html, url: testCase.data.input.url, hints: testCase.data.input.hints },
-      expectedMinEvents: testCase.data.expect?.minEvents,
-    });
-    if (!result.ok) {
-      section.fail(`${rel(root, file)} 沙箱执行失败：${result.error.code} ${result.error.message}`);
-      continue;
-    }
-    const events = result.events ?? [];
-    const min = testCase.data.expect?.minEvents ?? 0;
-    if (events.length < min) {
-      section.fail(`${rel(root, file)} 沙箱执行产出事件不足：期望至少 ${min} 条，实际 ${events.length} 条`);
-      continue;
-    }
-    // 夹具里声明的期望事件必须与真实产出**逐条一致**：这是「适配器 ↔ 页面样本」的一致性用例
-    const expectedFile = join(testCase.fixturesDir, testCase.data.fixtures.events);
-    const expected = existsSync(expectedFile) ? (readJson(expectedFile).expect?.events ?? []) : [];
-    if (expected.length > 0 && !isDeepStrictEqual(events, expected)) {
-      const different = expected.findIndex((event, index) => !isDeepStrictEqual(event, expected[index]));
-      section.fail(
-        `${rel(root, file)} 沙箱产出与夹具 ${testCase.data.fixtures.events} 不一致：` +
-        `第 ${(different === -1 ? Math.min(events.length, expected.length) : different) + 1} 条不同（实际 ${events.length} 条、期望 ${expected.length} 条）`,
-      );
-      continue;
-    }
-    const kind = school !== undefined ? '学校级' : '系统级';
-    section.ok(
-      `${rel(root, file)}（${kind}）沙箱执行成功：${events.length} 条事件与夹具逐条一致（用例 ${testCase.data.id}，${result.meta.durationMs}ms，权限参数 ${result.meta.permissionFlag}）`,
-    );
+    for (const testCase of testCases) await runConformanceCase(root, section, file, testCase, system === undefined ? '学校级' : '系统级');
   }
+}
+
+/** 用一条一致性用例在沙箱里执行解析器，并与期望事件比对。 */
+async function runConformanceCase(root, section, file, testCase, kind) {
+  const name = `${rel(root, file)}（用例 ${testCase.data.id}）`;
+  const pageFile = join(testCase.fixturesDir, testCase.data.fixtures.page);
+  if (!existsSync(pageFile)) return; // checkConformance 已报错
+  const result = await runAdapterSandbox({
+    adapterPath: file,
+    input: { html: readFileSync(pageFile, 'utf8'), url: testCase.data.input.url, hints: testCase.data.input.hints },
+  });
+  if (!result.ok) {
+    section.fail(`${name} 沙箱执行失败：${result.error.code} ${result.error.message}`);
+    return;
+  }
+  const { events } = result;
+  const { minEvents: min, maxEvents: max = Infinity } = testCase.data.expect;
+  if (events.length < min) {
+    section.fail(`${name} 沙箱执行产出事件不足：期望至少 ${min} 条，实际 ${events.length} 条`);
+    return;
+  }
+  if (events.length > max) {
+    section.fail(`${name} 沙箱执行产出事件过多：期望至多 ${max} 条，实际 ${events.length} 条`);
+    return;
+  }
+  // 夹具里声明的期望事件必须与真实产出**逐条一致**；声明为空数组时产出也必须为空
+  const expectedFile = join(testCase.fixturesDir, testCase.data.fixtures.events);
+  const expected = existsSync(expectedFile) ? readJson(expectedFile).expect?.events : undefined;
+  if (expected !== undefined && !isDeepStrictEqual(events, expected)) {
+    const different = expected.findIndex((event, index) => !isDeepStrictEqual(event, events[index]));
+    section.fail(
+      `${name} 沙箱产出与夹具 ${testCase.data.fixtures.events} 不一致：` +
+      `第 ${(different === -1 ? expected.length : different) + 1} 条不同（实际 ${events.length} 条、期望 ${expected.length} 条）`,
+    );
+    return;
+  }
+  section.ok(
+    `${rel(root, file)}（${kind}）沙箱执行成功：${events.length} 条事件${expected === undefined ? '' : '与夹具逐条一致'}（用例 ${testCase.data.id}，${result.meta.durationMs}ms，权限参数 ${result.meta.permissionFlag}）`,
+  );
 }
 
 /* ------------------------------------------------------------------ */
@@ -1310,8 +1439,8 @@ export async function main(argv = process.argv.slice(2)) {
   return report.passed ? 0 : 1;
 }
 
-const invokedDirectly = process.argv[1] !== undefined
-  && fileURLToPath(import.meta.url) === process.argv[1];
+// 路径含符号链接时 argv[1] 与 import.meta.url 不相等，优先用 import.meta.main（Node ≥ 24.2）
+const invokedDirectly = import.meta.main ?? fileURLToPath(import.meta.url) === process.argv[1];
 
 if (invokedDirectly) {
   try {
@@ -1323,4 +1452,4 @@ if (invokedDirectly) {
   }
 }
 
-export { formatPath, repoRel };
+export { formatPath, repoRel, SCHOOL_SYSTEM_IDS };
