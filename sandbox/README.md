@@ -96,7 +96,7 @@ node --permission --disallow-code-generation-from-strings \
      --allow-fs-read=presets/systems/jwglxt \
      scripts/sandbox-run.mjs --sandbox-child presets/systems/jwglxt/parse.js \
   < /dev/stdin <<'JSON'
-{"html":"<table id=\"kbtable\"><tr><td id=\"1-2\">高数<br>张伟 老师<br>A101</td></tr></table>","url":"https://jwgl.usts.edu.cn/","hints":{}}
+{"html":"<table id=\"kbtable\"><tr><td id=\"1-1\" rowspan=\"2\">高数<br>张伟 老师<br>A101</td></tr></table>","url":"https://jwgl.usts.edu.cn/","hints":{}}
 JSON
 ```
 

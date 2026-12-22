@@ -119,20 +119,12 @@ export function parse({ html, url, hints }) {
 ## 4. 怎么写一个解析器
 
 参考最小可运行示例 **[../presets/systems/jwglxt/parse.js](../presets/systems/jwglxt/parse.js)**，
-它从正方课表页的 `kbtable` 里抓 `id="1-2"` 形式的格子：
+它从正方课表页的网格里抓 `id="日-节"` 形式的格子，`rowspan` 是连续占用的节数：
 
 ```js
-export function parse({ html, url, hints }) {
-  const events = [];
-  const cellRe = /<td\b[^>]*\bid\s*=\s*["']\s*(\d{1,2})\s*[-_]\s*(\d{1,2})\s*["'][^>]*>([\s\S]*?)<\/td>/gi;
-  let match = cellRe.exec(html);
-  while (match !== null) {
-    // 行 n → 第 2n-1 ~ 2n 节；列 m → 星期 m
-    events.push({ title, dayOfWeek: Number(match[2]), periodStart: Number(match[1]) * 2 - 1, periodEnd: Number(match[1]) * 2 });
-    match = cellRe.exec(html);
-  }
-  return { events };
-}
+const cellRe = /<td\b([^>]*)>([\s\S]*?)<\/td>/gi;
+// id="1-3" rowspan="2" → 星期一第 3-4 节
+events.push({ title, dayOfWeek: day, periodStart: period, periodEnd: period + span - 1 });
 ```
 
 ### 实用约束
@@ -161,9 +153,9 @@ export function parse({ html, url, hints }) {
   "expect": {
     "minEvents": 2,
     "events": [
-      { "title": "高等数学", "dayOfWeek": 2, "periodStart": 1, "periodEnd": 2, "room": "A101", "teacher": "张伟", "weeks": [] },
-      { "title": "大学英语", "dayOfWeek": 4, "periodStart": 1, "periodEnd": 2, "room": "B203", "teacher": "李娜", "weeks": [] },
-      { "title": "线性代数", "dayOfWeek": 3, "periodStart": 3, "periodEnd": 4, "room": "C305", "teacher": "王强", "weeks": [] }
+      { "title": "高等数学", "dayOfWeek": 1, "periodStart": 1, "periodEnd": 2, "room": "A101", "teacher": "张伟", "weeks": [] },
+      { "title": "大学英语", "dayOfWeek": 3, "periodStart": 1, "periodEnd": 2, "room": "B203", "teacher": "李娜", "weeks": [] },
+      { "title": "线性代数", "dayOfWeek": 2, "periodStart": 3, "periodEnd": 4, "room": "C305", "teacher": "王强", "weeks": [] }
     ]
   }
 }
