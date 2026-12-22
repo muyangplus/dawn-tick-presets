@@ -13,7 +13,8 @@
  *        - 不传 --allow-addons          → 原生插件被拒
  *        - --disallow-code-generation-from-strings → eval / new Function 被拒
  *        - --max-old-space-size=64      → 堆内存上限 64MB
- *        - execFile 的 timeout: 5000    → 墙钟超时 5s
+ *        - execFile 的 timeout: 5000    → 墙钟超时 5s（SIGKILL）
+ *        - execFile 的 maxBuffer        → 输出上限 8MB
  *        - stdio: 'pipe'                → 只通过管道传 JSON
  *        - env 白名单                    → 不泄漏宿主环境变量
  *
@@ -28,12 +29,13 @@
 import { execFile, execFileSync } from 'node:child_process';
 import { existsSync, statSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 /** 沙箱硬限制（也会写进 README 与校验报告）。 */
 export const SANDBOX_LIMITS = {
   timeoutMs: 5000,
   maxOldSpaceSizeMb: 64,
+  maxOutputBytes: 8 * 1024 * 1024,
   stdio: 'pipe',
   fsWrite: false,
   childProcess: false,
@@ -84,7 +86,7 @@ function nowMs() {
 
 /**
  * 在受限子进程中运行一个适配器。
- * @param {{ adapterPath: string, input?: object, expectedMinEvents?: number, timeoutMs?: number, permissionFlag?: string }} options
+ * @param {{ adapterPath: string, input?: object, timeoutMs?: number, permissionFlag?: string }} options
  * @returns {Promise<{ ok: boolean, events?: object[], error?: object, meta: object }>}
  */
 export async function runAdapterSandbox(options) {
@@ -135,8 +137,8 @@ export async function runAdapterSandbox(options) {
       args,
       {
         timeout: timeoutMs,
-        maxBuffer: 8 * 1024 * 1024,
-        stdio: ['pipe', 'pipe', 'pipe'],
+        killSignal: 'SIGKILL', // SIGTERM 可被适配器注册的处理函数吞掉
+        maxBuffer: SANDBOX_LIMITS.maxOutputBytes,
         env: childEnv(),
         windowsHide: true,
         cwd: dirname(absoluteAdapter),
@@ -147,7 +149,6 @@ export async function runAdapterSandbox(options) {
           stdout: String(stdout ?? ''),
           stderr: String(stderr ?? ''),
           killed: error?.killed === true,
-          signal: error?.signal ?? null,
           code: error?.code,
         });
       },
@@ -158,10 +159,19 @@ export async function runAdapterSandbox(options) {
 
   meta.durationMs = nowMs() - startedAt;
 
-  const timedOut = result.killed === true
-    || result.signal === 'SIGTERM'
-    || result.code === 'ETIMEDOUT';
-  if (timedOut) {
+  if (result.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
+    return {
+      ok: false,
+      error: {
+        code: 'SANDBOX_OUTPUT_TOO_LARGE',
+        message: `适配器输出超过 ${SANDBOX_LIMITS.maxOutputBytes} 字节，已终止`,
+        stage: 'parent',
+      },
+      meta,
+    };
+  }
+
+  if (result.killed) {
     return {
       ok: false,
       error: { code: 'SANDBOX_TIMEOUT', message: `适配器超过 ${timeoutMs}ms 未返回，已终止`, stage: 'parent' },
@@ -217,7 +227,7 @@ async function readStdin() {
   return Buffer.concat(chunks).toString('utf8');
 }
 
-/** 粗粒度校验返回的事件结构。 */
+/** 校验返回的事件结构（字段约束见 sandbox/adapter-contract.md）。 */
 function checkEventsShape(events) {
   if (!Array.isArray(events)) {
     return { code: 'ADAPTER_BAD_RESULT', message: 'parse() 必须返回 { events: [...] }，实际 events 不是数组' };
@@ -230,6 +240,19 @@ function checkEventsShape(events) {
       if (event[key] === undefined) {
         return { code: 'ADAPTER_BAD_EVENT', message: `events[${index}] 缺少字段 ${key}` };
       }
+    }
+    const { title, dayOfWeek, periodStart, periodEnd, room = '', teacher = '', weeks = [] } = event;
+    const badKey = [
+      ['title', typeof title === 'string' && title.trim() !== ''],
+      ['dayOfWeek', Number.isInteger(dayOfWeek) && dayOfWeek >= 1 && dayOfWeek <= 7],
+      ['periodStart', Number.isInteger(periodStart) && periodStart >= 1],
+      ['periodEnd', Number.isInteger(periodEnd) && periodEnd >= periodStart],
+      ['room', typeof room === 'string'],
+      ['teacher', typeof teacher === 'string'],
+      ['weeks', Array.isArray(weeks) && Array.from(weeks).every((week) => Number.isInteger(week) && week >= 1)],
+    ].find(([, valid]) => !valid)?.[0];
+    if (badKey !== undefined) {
+      return { code: 'ADAPTER_BAD_EVENT', message: `events[${index}].${badKey} 取值不合法：${String(event[badKey])}` };
     }
   }
   return undefined;
@@ -273,7 +296,7 @@ async function sandboxChildMain() {
 
   let module;
   try {
-    module = await import(new URL(`file://${adapterPath.replace(/\\/g, '/')}`).href);
+    module = await import(pathToFileURL(adapterPath).href);
   } catch (error) {
     writeResult({
       ok: false,
@@ -453,8 +476,8 @@ async function demoMain() {
   return failures === 0 ? 0 : 1;
 }
 
-const invokedDirectly = process.argv[1] !== undefined
-  && fileURLToPath(import.meta.url) === process.argv[1];
+// 路径含符号链接时 argv[1] 与 import.meta.url 不相等，优先用 import.meta.main（Node ≥ 24.2）
+const invokedDirectly = import.meta.main ?? fileURLToPath(import.meta.url) === process.argv[1];
 
 if (invokedDirectly) {
   if (process.argv[2] === '--sandbox-child') {
