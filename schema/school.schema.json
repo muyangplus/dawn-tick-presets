@@ -109,6 +109,7 @@
         "name": { "type": "string", "minLength": 1, "description": "展示名。" },
         "source": {
           "type": "string",
+          "minLength": 1,
           "description": "来源说明：学校教务处公告 / 官网链接 / 用户提供截图。"
         },
         "periods": { "$ref": "#/$defs/periods" }

@@ -26,6 +26,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { validateSchema, formatPath } from './lib/schema.mjs';
 import { compileSystemConfig, compileSystemConfigText } from './lib/legacy.mjs';
 import {
+  SCHOOL_SYSTEM_IDS,
   SCHOOL_TOP_KEYS,
   SCHOOL_OVERRIDE_KEYS,
   repoRel,
@@ -35,7 +36,6 @@ import {
 import { buildSnapshot, canonicalJson, sha256 } from './snapshot.mjs';
 import { runAdapterSandbox, SANDBOX_LIMITS } from './sandbox-run.mjs';
 
-export const SCHOOL_SYSTEM_IDS = ['jwglxt', 'qzdatasource', 'urp', 'other'];
 export const SEMVER_RE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
 export const HHMM_RE = /^(?:[01]\d|2[0-3]):[0-5]\d$/;
 
@@ -1452,4 +1452,4 @@ if (invokedDirectly) {
   }
 }
 
-export { formatPath, repoRel };
+export { formatPath, repoRel, SCHOOL_SYSTEM_IDS };

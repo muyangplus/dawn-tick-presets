@@ -17,6 +17,9 @@
 import { readFileSync, readdirSync, existsSync, statSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 
+/** 主项目约定的教务系统 id；顺序即客户端的识别优先级。 */
+export const SCHOOL_SYSTEM_IDS = ['jwglxt', 'qzdatasource', 'urp', 'other'];
+
 /** school.json 里「覆盖」语义的键（原 config.json 的键白名单）。 */
 export const SCHOOL_OVERRIDE_KEYS = ['system', 'login', 'params', 'detect'];
 

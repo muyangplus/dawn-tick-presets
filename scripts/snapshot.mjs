@@ -6,12 +6,17 @@
  * 产物（唯一）：
  *   {
  *     version, schemaVersion, generatedAt,
- *     sources: { timetables: [{id,path,sha256}], systems: [{id,path,sha256}], adapters: {name: sha256} },
+ *     sources: {
+ *       timetables: [{id,path,sha256, name,source?,periods}],
+ *       systems: [{id,path,sha256, name,entryPath,hint,detect}],
+ *       adapters: {name: sha256}
+ *     },
  *     index: { _generated, version, schemaVersion, generatedAt, schools: [...], systems: [...] },
  *     hash
  *   }
  *
- * - 顶层 `version / schemaVersion / generatedAt / sources / hash` **逐字段保持旧结构**
+ * - `sources` 的条目带正文，客户端在线更新直接取用；`systems` 按 SCHOOL_SYSTEM_IDS 排序（识别优先级）。
+ * - 顶层 `version / schemaVersion / generatedAt / sources / hash` **保持旧结构**
  *   （主仓库客户端只认这些，客户端会忽略未知键），`index` 是**新增字段**：
  *   它承载原 `presets/index.json` 的全部信息（学校索引 + 系统引用），
  *   本仓库**不再产出** `presets/index.json`。
@@ -40,8 +45,8 @@ import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
-import { compileSystemConfigText } from './lib/legacy.mjs';
-import { buildIndex, readSchools, readSystems, repoRel } from './lib/repo.mjs';
+import { compileSystemConfig, compileSystemConfigText } from './lib/legacy.mjs';
+import { SCHOOL_SYSTEM_IDS, buildIndex, readSchools, readSystems, repoRel } from './lib/repo.mjs';
 
 /** 对字符串做 sha256，返回 "sha256:<hex>"。 */
 export function sha256(text) {
@@ -191,16 +196,23 @@ export function buildSources({ schools, systems }) {
       id: school.doc.timetable.id,
       path: school.timetablePath,
       sha256: sha256(school.timetableText),
+      // 正文：客户端在线更新直接取用
+      ...school.doc.timetable,
     })),
   );
 
+  const priority = (id) => {
+    const index = SCHOOL_SYSTEM_IDS.indexOf(id);
+    return index === -1 ? SCHOOL_SYSTEM_IDS.length : index;
+  };
   const systemSources = sortById(
     systems.map((system) => ({
       id: system.id,
       path: `presets/systems/${system.id}/system.json`,
       sha256: sha256(system.configText),
+      ...compileSystemConfig(system.doc),
     })),
-  );
+  ).sort((left, right) => priority(left.id) - priority(right.id)); // 客户端按数组顺序识别
 
   // 解析器哈希：系统解析器键名 <系统id>.js，学校解析器键名 <学校id>.js。
   // 两者的 id 空间不同，正常不会重名；万一重名，系统级优先（学校级解析器仍在 school 目录里、

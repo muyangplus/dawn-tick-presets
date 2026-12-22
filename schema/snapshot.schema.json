@@ -8,23 +8,43 @@
   "$defs": {
     "timetableEntry": {
       "type": "object",
-      "required": ["id", "path", "sha256"],
-      "description": "一条作息表来源。id 是作息表 id（学校 id），path 是学校配置文件路径，sha256 是**原始作息 JSON 文本**的内容哈希（合并进 school.json 前的字节不变，哈希也逐字节不变）。",
+      "required": ["id", "path", "sha256", "name", "periods"],
+      "description": "一条作息表来源，带正文（name / source / periods）。id 是作息表 id（学校 id），path 是学校配置文件路径，sha256 是**原始作息 JSON 文本**的内容哈希（合并进 school.json 前的字节不变，哈希也逐字节不变）。",
       "properties": {
         "id": { "type": "string", "minLength": 1 },
         "path": { "type": "string", "minLength": 1 },
-        "sha256": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" }
+        "sha256": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+        "name": { "type": "string", "minLength": 1 },
+        "source": { "type": "string", "minLength": 1 },
+        "periods": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["periodNo", "start", "end"],
+            "properties": {
+              "periodNo": { "type": "integer", "minimum": 1 },
+              "start": { "type": "string", "pattern": "^(?:[01]\\d|2[0-3]):[0-5]\\d$" },
+              "end": { "type": "string", "pattern": "^(?:[01]\\d|2[0-3]):[0-5]\\d$" }
+            },
+            "additionalProperties": false
+          }
+        }
       },
       "additionalProperties": false
     },
     "systemEntry": {
       "type": "object",
-      "required": ["id", "path", "sha256"],
-      "description": "一条教务系统来源。path 是**符号路径** presets/systems/<id>/system.json（历史契约，保持旧形状）；sha256 是 system.json 按旧扁平结构编译出的文本哈希。",
+      "required": ["id", "path", "sha256", "name", "entryPath", "hint", "detect"],
+      "description": "一条教务系统来源，带正文（name / entryPath / hint / detect）；数组顺序是客户端的识别优先级。path 是**符号路径** presets/systems/<id>/system.json（历史契约，保持旧形状）；sha256 是 system.json 按旧扁平结构编译出的文本哈希。",
       "properties": {
         "id": { "type": "string", "minLength": 1 },
         "path": { "type": "string", "minLength": 1 },
-        "sha256": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" }
+        "sha256": { "type": "string", "pattern": "^sha256:[0-9a-f]{64}$" },
+        "name": { "type": "string", "minLength": 1 },
+        "entryPath": { "type": "string", "pattern": "^/" },
+        "hint": { "type": "string", "minLength": 1 },
+        "detect": { "type": "object" }
       },
       "additionalProperties": false
     },

@@ -271,19 +271,19 @@ npm run sandbox:demo  # 沙箱演示：正常解析器成功 + 越权/动态代�
 
 ```json
 {
-  "version": "0.1.0",
+  "version": "0.2.0",
   "schemaVersion": 1,
-  "generatedAt": "2026-01-01T00:00:00.000Z",
+  "generatedAt": "2026-12-22T00:00:00.000Z",
   "sources": {
-    "timetables": [{ "id": "usts", "path": "presets/schools/usts/timetable.json", "sha256": "sha256:…" }],
-    "systems":    [{ "id": "jwglxt", "path": "presets/systems/jwglxt/system.json", "sha256": "sha256:…" }],
+    "timetables": [{ "id": "usts", "path": "presets/schools/usts/timetable.json", "sha256": "sha256:…", "name": "苏州科技大学", "source": "…", "periods": [ { "periodNo": 1, "start": "08:00", "end": "08:45" } ] }],
+    "systems":    [{ "id": "jwglxt", "path": "presets/systems/jwglxt/system.json", "sha256": "sha256:…", "name": "正方教务", "entryPath": "/…", "hint": "…", "detect": { "…": [] } }],
     "adapters":   { "jwglxt.js": "sha256:…" }
   },
   "index": {
     "_generated": true,
-    "version": "0.1.0",
+    "version": "0.2.0",
     "schemaVersion": 1,
-    "generatedAt": "2026-01-01T00:00:00.000Z",
+    "generatedAt": "2026-12-22T00:00:00.000Z",
     "schools": [ { "id": "usts", "name": "苏州科技大学", "system": "jwglxt", "generic": false, "default": false, "configPath": "presets/schools/usts/school.json", "timetablePath": "presets/schools/usts/school.json", "region": "江苏", "type": "university", "aliases": ["…"] } ],
     "systems": [ { "id": "jwglxt", "name": "正方教务", "hasParser": true, "parserPath": "presets/systems/jwglxt/parse.js", "metaPath": "presets/systems/jwglxt/system.json", "loginPath": "presets/systems/jwglxt/system.json", "detect": { "…": [] }, "entryPath": "/…", "hint": "…" } ]
   },
@@ -291,7 +291,10 @@ npm run sandbox:demo  # 沙箱演示：正常解析器成功 + 越权/动态代�
 }
 ```
 
-### `sources`（分发清单，字段结构保持旧契约）
+### `sources`（分发清单与正文）
+
+- `timetables[]` 与 `systems[]` 的条目带正文，客户端在线更新直接取用，不再另行请求源文件；
+  `systems[]` 的顺序是客户端的识别优先级（同 `SCHOOL_SYSTEM_IDS`）。学校级覆盖（`login` / `params` / `detect`）尚未分发。
 
 - `sources.timetables[].path` 是**符号路径**，恒为 `presets/schools/<校目录>/timetable.json`（真实文件已合并进 `school.json`）；
   `sha256` 是**原始作息 JSON 文本**的哈希 —— 合并时把 `timetable` 的值**逐字节**内嵌（只整体缩进一层），
@@ -318,9 +321,9 @@ npm run sandbox:demo  # 沙箱演示：正常解析器成功 + 越权/动态代�
 | **修正**时间、字段值、正则（语义兼容） | **patch** | 0.1.0 → 0.1.1 |
 | **结构变更**：JSON 字段增减/改名、目录布局调整、消费方需要改代码 | **major** | 0.1.0 → 1.0.0 |
 
-改结构时必须同时 `schemaVersion + 1`，主项目据此判断能否直接消费。`channel` 用 `stable`（正式）或 `beta`（预发布）。
+改结构（旧客户端无法直接消费）时必须同时 `schemaVersion + 1`，主项目据此判断能否直接消费。`channel` 用 `stable`（正式）或 `beta`（预发布）。
 
-> **两次有意例外（README 写明）**
+> **有意例外**
 >
 > 1. 作者结构重构（`presets/{timetables,systems,adapters}` → `presets/{schools,systems}`）本应 bump major；
 > 2. 本次「配置合并」（meta+timetable+config → `school.json`；meta+login → `system.json`；取消 `presets/index.json`、
@@ -328,6 +331,8 @@ npm run sandbox:demo  # 沙箱演示：正常解析器成功 + 越权/动态代�
 >
 > 但**分发格式（快照的旧字段结构与全部 sha256）完全没变**，主项目客户端不改代码即可继续消费，维护者据此确认：
 > `version` 保持 `0.1.0`、`schemaVersion` 保持 `1`。
+>
+> 0.2.0 在 `sources` 条目里新增正文字段，已发布的客户端不改代码即可消费，`schemaVersion` 仍为 `1`。
 
 ### 快照可复现（CI 强制）
 
