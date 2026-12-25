@@ -81,3 +81,32 @@ jobs:
             echo '> 沙箱为**受限子进程**（Node 权限模型 + 资源上限 + 代码生成开关）；'
             echo '> 威胁模型与拦截结果见 `sandbox/README.md`。'
           } >> "$GITHUB_STEP_SUMMARY"
+
+  site:
+    name: 推到官网
+    needs: validate
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    concurrency:
+      group: push-site
+      cancel-in-progress: false
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      # 版本没变时直接结束；失败不影响从 GitHub 更新，重跑这个任务会接着传
+      - name: 推送当前版本
+        env:
+          DOWNLOADS_URL: ${{ secrets.DOWNLOADS_URL }}
+          DOWNLOADS_TOKEN: ${{ secrets.DOWNLOADS_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$DOWNLOADS_URL" || -z "$DOWNLOADS_TOKEN" ]]; then
+            echo '跳过官网（未配置 DOWNLOADS_URL 或 DOWNLOADS_TOKEN）' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          version=$(jq -r .version version.json)
+          python3 scripts/push-site.py --to "$DOWNLOADS_URL" --channel presets . --files "snapshot/presets-${version}.json"
