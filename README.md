@@ -55,3 +55,5 @@ npm run sandbox:demo  # 演示沙箱的拦截效果
 ## 许可证
 
 [Apache-2.0](LICENSE)，与主仓库一致。
+
+你的学校适配好了的话，欢迎点个 Star。
