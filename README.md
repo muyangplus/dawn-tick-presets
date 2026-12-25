@@ -1,5 +1,7 @@
 # DawnTick Presets · 晓刻预设仓库
 
+[项目主页](https://www.muyangplus.top/projects/dawn-tick-presets/)
+
 [晓刻 DawnTick](https://github.com/muyangplus/dawn-tick) 使用的学校作息、教务系统配置、法定放假安排与课表页面解析器。
 
 新学校在这里提交即可接入，不需要改主仓库代码。合并到 `main` 即发布：应用从 `main` 读取 `version.json`，有更高版本时下载对应快照。
