@@ -67,3 +67,12 @@ git status --short snapshot   # 没有输出
 - `channel` 为 `stable` 或 `beta`。
 
 发布后，主仓库用 `tools/presets/sync-snapshot.mjs` 同步内置快照。
+
+## 官网同步
+
+合并到 `main` 且校验通过后，`validate.yml` 用 `scripts/push-site.py` 把 `version.json` 与当前快照推到官网。版本没变时不推。
+
+- 需要两个 Secret：`DOWNLOADS_URL`（后台接口网址，不公开）与 `DOWNLOADS_TOKEN`（只管预设的凭据）。未配置时跳过。
+- 官网不接受同一版本号的不同内容，改了内容就要涨版本号。
+- 官网保留最近两个版本的快照。
+- `push-site.py` 来自官网下载插件，与主仓库的 `tools/release/push-site.py` 相同，不在这里修改。
