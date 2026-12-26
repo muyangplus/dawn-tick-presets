@@ -159,6 +159,7 @@ export function buildIndex({ schools, systems, versionData, generatedAt }) {
         // configPath：合并后「覆盖配置」就是 school.json 自身（键名保留，避免消费方 breaking）。
         configPath: school.path,
         timetablePath: school.path,
+        ...(doc.login?.url === undefined ? {} : { entryUrl: doc.login.url }),
         ...(school.parserFile === undefined ? {} : { parserPath: school.parserPath }),
       };
     })

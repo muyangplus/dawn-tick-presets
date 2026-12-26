@@ -1,7 +1,7 @@
 {
-  "version": "0.3.0",
+  "version": "0.4.0",
   "schemaVersion": 1,
-  "generatedAt": "2026-12-22T14:00:00.000Z",
+  "generatedAt": "2026-12-26T06:00:00.000Z",
   "sources": {
     "timetables": [
       {
@@ -371,9 +371,9 @@
   },
   "index": {
     "_generated": true,
-    "version": "0.3.0",
+    "version": "0.4.0",
     "schemaVersion": 1,
-    "generatedAt": "2026-12-22T14:00:00.000Z",
+    "generatedAt": "2026-12-26T06:00:00.000Z",
     "schools": [
       {
         "id": "default",
@@ -402,7 +402,8 @@
         "generic": false,
         "default": false,
         "configPath": "presets/schools/usts/school.json",
-        "timetablePath": "presets/schools/usts/school.json"
+        "timetablePath": "presets/schools/usts/school.json",
+        "entryUrl": "https://jwgl.usts.edu.cn/jwglxt/xtgl/login_slogin.html"
       }
     ],
     "systems": [
@@ -511,5 +512,5 @@
       }
     ]
   },
-  "hash": "sha256:2d441f858d95acdf537f0a7255b59bf8cc1b99744b69fcfc88eb07770561d0fe"
+  "hash": "sha256:03b1a02a9f5bfd6240bca1a48e8fbf7b8d9e6282027f867c18292ac2c8e0b6f3"
 }

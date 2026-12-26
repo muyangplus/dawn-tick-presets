@@ -135,6 +135,7 @@
           "description": "该校覆盖配置的路径，合并后恒为 presets/schools/<dir>/school.json；null 仅为兼容旧快照保留。"
         },
         "timetablePath": { "type": "string", "minLength": 1 },
+        "entryUrl": { "type": "string", "pattern": "^https?://", "description": "登录页的完整地址（school.json 的 login.url）；没有时省略。0.4.0 起提供。" },
         "parserPath": { "type": "string", "minLength": 1, "description": "学校级解析器路径；没有学校级 parse.js 时省略。" }
       },
       "additionalProperties": false
