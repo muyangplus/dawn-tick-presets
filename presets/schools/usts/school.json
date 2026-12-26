@@ -5,6 +5,7 @@
   "type": "university",
   "system": "jwglxt",
   "aliases": ["苏州科技大学", "苏科大", "USTS"],
+  "login": { "url": "https://jwgl.usts.edu.cn/jwglxt/xtgl/login_slogin.html" },
   "timetable": {
     "id": "usts",
     "name": "苏州科技大学",

@@ -64,6 +64,14 @@ body:
     validations:
       required: false
 
+  - type: textarea
+    id: adapt-pack
+    attributes:
+      label: 适配信息文件（可选）
+      description: 晓刻导入课表后存成的 `DawnTick-adapt-*.json`，把文件拖进来即可；内容会公开，提交前请打开看一遍
+    validations:
+      required: false
+
   - type: dropdown
     id: can-help
     attributes:

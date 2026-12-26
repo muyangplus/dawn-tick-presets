@@ -2,7 +2,7 @@
   "name": "dawn-tick-presets",
   "private": true,
   "type": "module",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "晓刻 DawnTick 外部可贡献配置仓库：学校（作息 + 覆盖配置）、教务系统（识别 / 登录 / 纯函数解析器 + 夹具）",
   "license": "Apache-2.0",
   "engines": {

@@ -24,8 +24,14 @@
     },
     "loginOverride": {
       "type": "object",
-      "description": "覆盖该系统 system.json 里 login.entryPath / login.hint（未写的字段沿用系统级值）。",
+      "description": "登录入口：url 是这所学校的完整地址；entryPath / hint 覆盖该系统 system.json 里的同名字段（未写的沿用系统级值）。",
       "properties": {
+        "url": {
+          "type": "string",
+          "pattern": "^https?://[^\\s/?#@]+(?:/[^\\s?#@]*)?$",
+          "maxLength": 300,
+          "description": "登录页的完整地址，不带参数；应用据此直接打开教务窗口。"
+        },
         "entryPath": { "type": "string", "pattern": "^/" },
         "hint": { "type": "string", "minLength": 1 }
       },
