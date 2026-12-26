@@ -19,6 +19,21 @@ jobs:
     steps:
       - name: 检出代码
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # 外部贡献只改 presets/ 时不要求带快照：版本与快照由维护者合并后统一生成
+      - name: 判断快照由谁生成
+        id: scope
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          stale=false
+          if [[ "$GITHUB_EVENT_NAME" == "pull_request" ]] \
+            && ! git diff --no-renames --name-only "$BASE_SHA...HEAD" | grep -qvE '^presets/'; then
+            stale=true
+          fi
+          echo "stale=$stale" >> "$GITHUB_OUTPUT"
 
       - name: 安装 Node 24
         uses: actions/setup-node@v4
@@ -32,10 +47,12 @@ jobs:
 
       - name: 全量校验（schema + 语义 + 一致性 + 安全扫描 + 沙箱冒烟）
         id: validate
-        run: npm run validate
+        run: npm run validate ${{ steps.scope.outputs.stale == 'true' && '-- --stale-snapshot' || '' }}
 
       - name: 单元测试（node --test）
         id: test
+        env:
+          STALE_SNAPSHOT: ${{ steps.scope.outputs.stale }}
         run: npm test
 
       - name: 生成快照（唯一产物）
@@ -44,6 +61,7 @@ jobs:
 
       - name: 校验快照未变（生成物必须已提交）
         id: hashcheck
+        if: steps.scope.outputs.stale != 'true'
         run: |
           if ! git diff --quiet -- snapshot; then
             echo '### 生成物与提交内容不一致' >> "$GITHUB_STEP_SUMMARY"
@@ -75,7 +93,7 @@ jobs:
             echo "| \`npm run validate\` | ${{ steps.validate.conclusion == 'success' && '通过' || '失败' }} |"
             echo "| \`npm test\` | ${{ steps.test.conclusion == 'success' && '通过' || '失败' }} |"
             echo "| \`npm run snapshot\` | ${{ steps.snapshot.conclusion == 'success' && '通过' || '失败' }} |"
-            echo "| 生成物未变（唯一快照产物） | ${{ steps.hashcheck.conclusion == 'success' && '一致' || '不一致' }} |"
+            echo "| 生成物未变（唯一快照产物） | ${{ steps.hashcheck.conclusion == 'success' && '一致' || steps.hashcheck.conclusion == 'skipped' && '合并后由维护者生成' || '不一致' }} |"
             echo "| \`npm run sandbox:demo\` | ${{ steps.demo.conclusion == 'success' && '通过' || '失败' }} |"
             echo ''
             echo '> 沙箱为**受限子进程**（Node 权限模型 + 资源上限 + 代码生成开关）；'

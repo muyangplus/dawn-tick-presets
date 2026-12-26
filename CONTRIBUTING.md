@@ -6,11 +6,12 @@
 
 1. Fork 仓库并建分支，例如 `feat/school-<id>`、`fix/system-<id>`、`feat/parser-<id>`。
 2. 修改 `presets/` 下的源文件。
-3. 按[版本规则](docs/snapshot.md#版本规则)更新 `version.json`。
-4. 运行 `npm run validate`、`npm test` 和 `npm run snapshot`。
-5. 把重新生成的快照一起提交，开 PR。PR 里写明数据依据，例如公告链接、截图或实测页面。
+3. 运行 `npm run validate -- --stale-snapshot` 和 `npm test`。
+4. 开 PR，写明数据依据，例如公告链接、截图或实测页面。
 
-CI 会重跑校验、测试、快照生成和沙箱演示；快照与提交内容不一致时失败。合并前需要一位维护者审阅：数据类核对来源，解析器类逐行读代码。
+只改 `presets/` 时不用更新版本和快照，由维护者合并后统一生成。改了其他目录，要按[版本规则](docs/snapshot.md#版本规则)更新 `version.json`，运行 `npm run snapshot` 并一起提交。
+
+CI 会重跑校验、测试、快照生成和沙箱演示；PR 改了 `presets/` 以外的内容时，还要求快照与提交内容一致。合并前需要一位维护者审阅：数据类核对来源，解析器类逐行读代码。
 
 > 合并到 `main` 即发布给已安装的应用。
 
@@ -26,6 +27,7 @@ CI 会重跑校验、测试、快照生成和沙箱演示；快照与提交内�
   "type": "university",
   "system": "jwglxt",
   "aliases": ["苏科大", "USTS"],
+  "login": { "url": "https://jwgl.usts.edu.cn/jwglxt/xtgl/login_slogin.html" },
   "timetable": {
     "id": "usts",
     "name": "苏州科技大学",
@@ -49,7 +51,8 @@ CI 会重跑校验、测试、快照生成和沙箱演示；快照与提交内�
 | `shortName`、`region`、`province`、`city`、`tags`、`aliases` | 否 | 展示与搜索用 |
 | `type` | 否 | 学校类型，如 `university`、`college`、`generic` |
 | `generic` | 否 | `true` 表示通用作息，只用于 `_default` 目录 |
-| `login`、`params`、`detect` | 否 | 对教务系统的覆盖，见下文 |
+| `login.url` | 否 | 教务登录页的完整地址，`http` 或 `https`，不带参数。填了应用就能直接打开教务窗口 |
+| `login`、`params`、`detect` 的其他内容 | 否 | 对教务系统的覆盖，见下文 |
 
 出现其他字段时校验失败。
 
@@ -64,11 +67,11 @@ CI 会重跑校验、测试、快照生成和沙箱演示；快照与提交内�
 
 | 字段 | 作用 | 限制 |
 | --- | --- | --- |
-| `login` | 覆盖系统的 `entryPath` 与 `hint` | `entryPath` 以 `/` 开头，不含协议或域名 |
+| `login.entryPath`、`login.hint` | 覆盖系统的同名字段 | `entryPath` 以 `/` 开头，不含协议或域名 |
 | `params` | 追加到登录入口的查询参数 | 值必须是字符串 |
 | `detect` | 追加 `markers`、`timetableTableIds`、`timetableTableClasses` | 只能追加，不能删除系统特征，也不能写 `gridCellIdPatterns` |
 
-这三项目前只参与校验，尚未随快照正文分发到应用。
+这些覆盖目前只参与校验，尚未随快照正文分发到应用。
 
 ## 修改教务系统
 
