@@ -498,6 +498,13 @@ export function checkTimetables(root, report) {
     // --- 覆盖语义：login / params / detect ---
     const loginOverride = schoolLoginOverride(doc);
     if (Object.keys(loginOverride).length > 0) {
+      if (typeof loginOverride.url === 'string') {
+        if (doc.system === null) {
+          section.fail(`${prefix}/school.json：写了 login.url 就要写明 system`);
+        } else {
+          section.ok(`${prefix}/school.json：login.url 是完整地址（${loginOverride.url}）`);
+        }
+      }
       if (typeof loginOverride.entryPath === 'string') {
         const value = loginOverride.entryPath;
         if (!value.startsWith('/')) {
@@ -1055,9 +1062,10 @@ export function snapshotVersionFromName(file) {
  *   - hash 覆盖范围包含 index（删掉 index 或改一个字节都会导致 hash 不符）；
  *   - 内嵌 index 的学校 / 系统 id 集合与目录一致，detect / entryPath / hint / hasParser 与源文件一致；
  *   - 已取消的 presets/index.json 不再存在。
+ * staleSnapshot：贡献者只改了源文件、快照留给维护者生成时，与目录不一致只作警告。
  */
-export function checkSnapshot(root, report, { schools, systems } = {}) {
-  const section = report.section('C. 快照唯一产物（snapshot/presets-<version>.json）');
+export function checkSnapshot(root, report, { schools, systems, staleSnapshot = false } = {}) {
+  let section = report.section('C. 快照唯一产物（snapshot/presets-<version>.json）');
   const snapshotDir = join(root, 'snapshot');
   const snapshotFiles = existsSync(snapshotDir)
     ? listFiles(snapshotDir).filter((file) => /^presets-.+\.json$/.test(basename(file)))
@@ -1152,6 +1160,11 @@ export function checkSnapshot(root, report, { schools, systems } = {}) {
     if (existsSync(join(root, retired))) {
       section.fail(`${retired} 已取消（信息并入快照的 index 字段），不应再提交该文件`);
     }
+  }
+
+  if (staleSnapshot) {
+    section = { ...section, fail: section.warn };
+    section.info('快照由维护者合并后重新生成，下面的不一致只作警告');
   }
 
   // --- sources 与实际目录一致 ---
@@ -1481,7 +1494,7 @@ export function checkVersion(root, report) {
 }
 
 export function parseArgs(argv) {
-  const options = { root: undefined, scanOnly: false };
+  const options = { root: undefined, scanOnly: false, staleSnapshot: false };
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     if (arg === '--root') {
@@ -1491,6 +1504,8 @@ export function parseArgs(argv) {
       options.root = arg.slice('--root='.length);
     } else if (arg === '--scan-only') {
       options.scanOnly = true;
+    } else if (arg === '--stale-snapshot') {
+      options.staleSnapshot = true;
     }
   }
   return options;
@@ -1507,7 +1522,7 @@ export async function main(argv = process.argv.slice(2)) {
   const cases = checkConformance(root, report);
   const adapterFiles = checkAdapters(root, report, systems, schools);
   checkParserPriority(report, systems, schools);
-  checkSnapshot(root, report, { schools, systems });
+  checkSnapshot(root, report, { schools, systems, staleSnapshot: options.staleSnapshot });
   checkVersion(root, report);
   if (options.scanOnly) {
     const section = report.section('D2. 解析器沙箱冒烟（受限子进程）');

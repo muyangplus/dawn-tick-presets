@@ -34,7 +34,7 @@
 
 ## `index`
 
-`index.schools` 列出学校的标识、名称、所用系统与文件路径；`index.systems` 列出系统的标识、识别特征、登录入口与解析器路径。`configPath`、`timetablePath`、`metaPath` 与 `loginPath` 都指向真实存在的文件。
+`index.schools` 列出学校的标识、名称、所用系统与文件路径；`index.systems` 列出系统的标识、识别特征、登录入口与解析器路径。学校填了 `login.url` 时带 `entryUrl`，0.4.0 起提供。`configPath`、`timetablePath`、`metaPath` 与 `loginPath` 都指向真实存在的文件。
 
 ## 哈希
 
@@ -61,6 +61,7 @@ git status --short snapshot   # 没有输出
 | 修正时间、字段值或正则 | 修订号 | 0.2.0 → 0.2.1 |
 | 应用需要改代码才能读取 | 主版本，同时 `schemaVersion` 加 1 | 0.2.0 → 1.0.0 |
 
+- 只改 `presets/` 的贡献合并后，`main` 的校验会提示快照过期，已发布的内容不受影响。维护者更新版本并生成快照后恢复。
 - 改版本时同步更新 `version.json` 的 `generatedAt`，再重新生成快照。
 - 应用只接受更高的 `version`，并拒绝 `schemaVersion` 高于自身支持范围的快照。
 - 给快照增加字段、旧应用仍能读取时，`schemaVersion` 不变。

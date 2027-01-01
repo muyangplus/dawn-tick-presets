@@ -16,6 +16,7 @@
  *   8. 快照 sources 带正文且与源文件一致，系统按识别优先级排序，手改正文会被发现
  *   9. 正方示例解析器的格子 id（日-节）与 rowspan 语义
  *  10. 年度放假安排的结构、日期规则与快照正文
+ *  11. 学校登录页地址 login.url 与快照 entryUrl；--stale-snapshot 的放行范围
  */
 
 import { test, describe, before, after } from 'node:test';
@@ -63,6 +64,19 @@ import { buildIndex, listDirs } from '../scripts/lib/repo.mjs';
 const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url));
 const SCHEMA_FILES = ['school.schema.json', 'system.schema.json', 'holidays.schema.json', 'snapshot.schema.json'];
 const AT = '2026-01-01T00:00:00.000Z';
+const { version: REPO_VERSION } = JSON.parse(readFileSync(join(REPO_ROOT, 'version.json'), 'utf8'));
+/** 真实仓库的学校：目录名、school.json 与是否有学校级解析器。 */
+const REPO_SCHOOLS = listDirs(join(REPO_ROOT, 'presets', 'schools')).map((dirName) => {
+  const schoolDir = join(REPO_ROOT, 'presets', 'schools', dirName);
+  return {
+    dirName,
+    doc: JSON.parse(readFileSync(join(schoolDir, 'school.json'), 'utf8')),
+    hasParser: existsSync(join(schoolDir, 'parse.js')),
+  };
+});
+/** 只改 presets/ 的 PR 不带快照，CI 据此跳过已提交快照与目录的比对。 */
+const STALE_SNAPSHOT = process.env.STALE_SNAPSHOT === 'true';
+const COMMITTED = { skip: STALE_SNAPSHOT && '快照由维护者合并后生成' };
 let TMP_ROOT;
 
 function makeRepoFixture(label) {
@@ -236,9 +250,9 @@ function runChecks(dir, options = {}) {
   const adapters = options.adapters === false || options.systems === false
     ? []
     : checkAdapters(dir, report, systems, schools);
-  if (options.snapshot === true) checkSnapshot(dir, report, { schools, systems });
+  if (options.snapshot === true) checkSnapshot(dir, report, { schools, systems, staleSnapshot: options.staleSnapshot });
   if (options.version !== false) checkVersion(dir, report);
-  return { passed: report.passed, errors: report.errors, text: report.toText(), schools, systems, cases, adapters };
+  return { passed: report.passed, errors: report.errors, warnings: report.warnings, text: report.toText(), schools, systems, cases, adapters };
 }
 
 /** 读改写一个 JSON 文件。 */
@@ -281,6 +295,13 @@ async function runSandboxChecks(dir) {
   return report;
 }
 
+/** 执行 root 下的脚本，返回子进程结果。 */
+function runScript(root, script, args = []) {
+  const env = { ...process.env };
+  delete env.SOURCE_DATE_EPOCH;
+  return spawnSync(process.execPath, [join(root, 'scripts', script), ...args], { env, encoding: 'utf8' });
+}
+
 function errorsText(errors) {
   return errors.join('\n');
 }
@@ -309,11 +330,18 @@ describe('合法配置', () => {
     assert.match(result.text, /other 不参与识别/);
   });
 
-  test('真实仓库根目录本身通过校验（含快照复现，不含沙箱冒烟）', () => {
+  test('真实仓库根目录本身通过校验（不含快照与沙箱冒烟）', () => {
+    const result = runChecks(REPO_ROOT);
+    assert.equal(result.passed, true, `真实仓库应通过：\n${errorsText(result.errors)}`);
+    const dirNames = result.schools.map((school) => school.dirName);
+    assert.deepEqual(dirNames, REPO_SCHOOLS.map((school) => school.dirName));
+    for (const dirName of ['_default', 'usts']) assert.ok(dirNames.includes(dirName), `缺少 ${dirName}`);
+    assert.equal(result.systems.length, 4, '真实仓库应有 4 个系统目录');
+  });
+
+  test('真实仓库的已提交快照可从目录复现', COMMITTED, () => {
     const result = runChecks(REPO_ROOT, { snapshot: true });
     assert.equal(result.passed, true, `真实仓库应通过：\n${errorsText(result.errors)}`);
-    assert.equal(result.schools.length, 2, '真实仓库应有 2 个学校目录（usts + _default）');
-    assert.equal(result.systems.length, 4, '真实仓库应有 4 个系统目录');
   });
 
   test('SCHOOL_SYSTEM_IDS 与主项目约定一致', () => {
@@ -818,6 +846,50 @@ describe('school.json 覆盖语义', () => {
     assert.match(errorsText(result.errors), /login\.entryPath .*不匹配模式/);
   });
 
+  /** 写一所带 login.url 的学校，返回校验结果。 */
+  function checkLoginUrl(url, system = 'jwglxt') {
+    const dir = writeValidRepo(makeRepoFixture('c-login-url'));
+    writeSchool(dir, 'usts', { meta: { id: 'usts', name: '苏州科技大学', system }, config: { login: { url } } });
+    return runChecks(dir);
+  }
+
+  for (const url of [
+    'https://jwgl.usts.edu.cn/jwglxt/xtgl/login_slogin.html',
+    'http://10.0.0.1:8080/jsxsd/',
+    'https://jw.example.edu.cn',
+  ]) {
+    test(`login.url 合法：${url}`, () => {
+      const result = checkLoginUrl(url);
+      assert.equal(result.passed, true, errorsText(result.errors));
+      assert.ok(result.text.includes(`login.url 是完整地址（${url}）`));
+    });
+  }
+
+  for (const [title, url, expected = /login\.url .*不匹配模式/] of [
+    ['带参数', 'https://jw.example.edu.cn/login?from=app'],
+    ['带 #', 'https://jw.example.edu.cn/#/login'],
+    ['协议不是 http(s)', 'ftp://jw.example.edu.cn/login'],
+    ['缺少协议', 'jw.example.edu.cn/login'],
+    ['中间有空格', 'https://jw.example.edu.cn/log in'],
+    ['末尾有空格', 'https://jw.example.edu.cn/login '],
+    ['带 @', 'https://user:pass@jw.example.edu.cn/login'],
+    ['超过 300 字符', `https://jw.example.edu.cn/${'a'.repeat(300)}`, /login\.url /],
+    ['不是字符串', 42, /login\.url .*类型应为 string/],
+  ]) {
+    test(`login.url ${title}时失败`, () => {
+      const { errors } = checkLoginUrl(url);
+      assert.equal(errors.length, 1, `应只有一条错误：\n${errorsText(errors)}`);
+      assert.match(errors[0], /school\.json Schema：/);
+      assert.match(errors[0], expected);
+    });
+  }
+
+  test('写了 login.url 而 system 为 null 时失败', () => {
+    const { errors } = checkLoginUrl('https://jw.example.edu.cn/login', null);
+    assert.equal(errors.length, 1, errorsText(errors));
+    assert.match(errors[0], /schools\/usts\/school\.json：写了 login\.url 就要写明 system/);
+  });
+
   test('detect 只允许追加 markers / timetableTableIds / timetableTableClasses', () => {
     const dir = writeValidRepo(makeRepoFixture('c-detect'));
     writeSchool(dir, 'usts', {
@@ -1275,7 +1347,7 @@ describe('快照与索引生成', () => {
       assert.ok(Object.keys(snapshot).includes(key), `旧字段 ${key} 必须保留`);
     }
     assert.deepEqual(Object.keys(snapshot.sources), ['timetables', 'systems', 'holidays', 'adapters']);
-    assert.equal(snapshot.version, '0.3.0');
+    assert.equal(snapshot.version, REPO_VERSION);
     assert.equal(snapshot.schemaVersion, 1);
     for (const item of snapshot.sources.timetables) {
       assert.deepEqual(Object.keys(item), ['id', 'path', 'sha256', 'name', 'source', 'periods']);
@@ -1283,9 +1355,13 @@ describe('快照与索引生成', () => {
     for (const item of snapshot.sources.systems) {
       assert.deepEqual(Object.keys(item), ['id', 'path', 'sha256', 'name', 'entryPath', 'hint', 'detect']);
     }
-    assert.deepEqual(snapshot.sources.timetables.map((item) => item.id), ['default', 'usts']);
+    assert.deepEqual(
+      snapshot.sources.timetables.map((item) => item.id),
+      REPO_SCHOOLS.map((school) => school.doc.timetable.id).sort(),
+    );
     assert.deepEqual(snapshot.sources.systems.map((item) => item.id), ['jwglxt', 'qzdatasource', 'urp', 'other']);
-    assert.deepEqual(Object.keys(snapshot.sources.adapters), ['jwglxt.js']);
+    const schoolAdapters = REPO_SCHOOLS.filter((school) => school.hasParser).map((school) => `${school.doc.id}.js`);
+    assert.deepEqual(Object.keys(snapshot.sources.adapters), ['jwglxt.js', ...schoolAdapters].sort());
   });
 
   test('hash 覆盖范围包含 index（改 index 必然改 hash）', () => {
@@ -1370,9 +1446,9 @@ describe('快照与索引生成', () => {
   test('内嵌 index 内容可从目录复现，且只包含真实存在的路径', () => {
     const { index } = buildSnapshot({ root: REPO_ROOT, generatedAt: AT });
     assert.equal(index._generated, true);
-    assert.equal(index.version, '0.3.0');
+    assert.equal(index.version, REPO_VERSION);
     assert.equal(index.schemaVersion, 1);
-    assert.deepEqual(index.schools.map((school) => school.id), ['default', 'usts']);
+    assert.deepEqual(index.schools.map((school) => school.id), REPO_SCHOOLS.map((school) => school.doc.id).sort());
     assert.deepEqual(index.systems.map((system) => system.id), ['jwglxt', 'other', 'qzdatasource', 'urp']);
     for (const school of index.schools) {
       assert.equal(existsSync(join(REPO_ROOT, school.timetablePath)), true, `${school.timetablePath} 应存在`);
@@ -1924,16 +2000,26 @@ describe('快照时间、原文切取与命令行入口', () => {
     assert.equal(result.passed, true, errorsText(result.errors));
   });
 
-  function runScript(root, script, args = []) {
-    const env = { ...process.env };
-    delete env.SOURCE_DATE_EPOCH;
-    return spawnSync(process.execPath, [join(root, 'scripts', script), ...args], { env, encoding: 'utf8' });
-  }
+  test('index.schools 只在写了 login.url 时带 entryUrl', () => {
+    const dir = writeValidRepo(makeRepoFixture('entry-url'));
+    const url = 'https://jwgl.usts.edu.cn/jwglxt/xtgl/login_slogin.html';
+    editJson(join(dir, 'presets', 'schools', 'usts', 'school.json'), (doc) => { doc.login = { url }; });
+    writeSchool(dir, 'hintonly', {
+      meta: { id: 'hintonly', name: '示例大学', system: 'jwglxt' },
+      config: { login: { hint: '提示' } },
+    });
+    const { index } = writeSnapshot(dir);
+    const entry = (id) => index.schools.find((school) => school.id === id);
+    assert.equal(entry('usts').entryUrl, url);
+    for (const id of ['default', 'hintonly']) assert.equal(Object.hasOwn(entry(id), 'entryUrl'), false, id);
+    const result = runChecks(dir, { snapshot: true });
+    assert.equal(result.passed, true, errorsText(result.errors));
+  });
 
   test('通过符号链接目录执行脚本会真正运行', () => {
     const link = join(makeRepoFixture('symlink'), 'repo');
     symlinkSync(REPO_ROOT, link, 'junction');
-    const validate = runScript(link, 'validate.mjs');
+    const validate = runScript(link, 'validate.mjs', STALE_SNAPSHOT ? ['--stale-snapshot'] : []);
     assert.equal(validate.status, 0, validate.stderr);
     assert.match(validate.stdout, /全部校验通过/);
     const snapshot = runScript(link, 'snapshot.mjs', ['--dry-run']);
@@ -1941,12 +2027,69 @@ describe('快照时间、原文切取与命令行入口', () => {
     assert.match(snapshot.stdout, /内容哈希：sha256:[0-9a-f]{64}/);
   });
 
-  test('不设 SOURCE_DATE_EPOCH 时 dry-run 的哈希与已提交快照相同', () => {
-    const { version } = JSON.parse(readFileSync(join(REPO_ROOT, 'version.json'), 'utf8'));
-    const committed = JSON.parse(readFileSync(join(REPO_ROOT, 'snapshot', `presets-${version}.json`), 'utf8'));
+  test('不设 SOURCE_DATE_EPOCH 时 dry-run 的哈希与已提交快照相同', COMMITTED, () => {
+    const committed = JSON.parse(readFileSync(join(REPO_ROOT, 'snapshot', `presets-${REPO_VERSION}.json`), 'utf8'));
     const result = runScript(REPO_ROOT, 'snapshot.mjs', ['--dry-run']);
     assert.equal(result.status, 0, result.stderr);
     assert.ok(result.stdout.includes(committed.hash), result.stdout);
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/* 快照留给维护者生成                                                    */
+/* ------------------------------------------------------------------ */
+
+describe('--stale-snapshot', () => {
+  /** 生成快照后再加一所学校，返回仓库目录与快照路径。 */
+  function addSchoolAfterSnapshot() {
+    const dir = writeValidRepo(makeRepoFixture('stale'));
+    const { version } = writeSnapshot(dir);
+    writeSchool(dir, 'demo', { meta: { id: 'demo', name: '示例大学', system: 'jwglxt' } });
+    return { dir, snapshotFile: join(dir, 'snapshot', `presets-${version}.json`) };
+  }
+
+  test('新增学校只有警告，不带该参数时同样的内容是错误', () => {
+    const { dir } = addSchoolAfterSnapshot();
+    const stale = runChecks(dir, { snapshot: true, staleSnapshot: true });
+    assert.deepEqual(stale.errors, []);
+    assert.match(errorsText(stale.warnings), /index\.schools 缺少学校 demo/);
+    assert.match(errorsText(stale.warnings), /用当前目录重算快照与提交内容不一致/);
+
+    const strict = runChecks(dir, { snapshot: true });
+    assert.equal(strict.passed, false);
+    assert.match(errorsText(strict.errors), /index\.schools 缺少学校 demo/);
+    assert.deepEqual([...strict.errors, ...strict.warnings].sort(), [...stale.warnings].sort());
+  });
+
+  test('命令行带该参数退出码为 0，不带时为 1', () => {
+    const { dir } = addSchoolAfterSnapshot();
+    const stale = runScript(REPO_ROOT, 'validate.mjs', ['--root', dir, '--stale-snapshot']);
+    assert.equal(stale.status, 0, stale.stdout);
+    assert.match(stale.stdout, /错误 0 项，警告 [1-9]\d* 项/);
+    const strict = runScript(REPO_ROOT, 'validate.mjs', ['--root', dir]);
+    assert.equal(strict.status, 1, strict.stdout);
+    assert.match(strict.stdout, /index\.schools 缺少学校 demo/);
+  });
+
+  for (const [title, edit] of [
+    ['hash 被改', (snapshot) => { snapshot.hash = `sha256:${'0'.repeat(64)}`; }],
+    ['正文被改而 hash 未变', (snapshot) => { snapshot.sources.timetables[0].name = '别的学校'; }],
+  ]) {
+    test(`快照${title}时仍失败`, () => {
+      const { dir, snapshotFile } = addSchoolAfterSnapshot();
+      editJson(snapshotFile, edit);
+      const { errors } = runChecks(dir, { snapshot: true, staleSnapshot: true });
+      assert.equal(errors.length, 1, errorsText(errors));
+      assert.match(errors[0], /hash 与内容不一致/);
+    });
+  }
+
+  test('学校文件自身的错误仍失败', () => {
+    const { dir } = addSchoolAfterSnapshot();
+    editJson(join(dir, 'presets', 'schools', 'demo', 'school.json'), (doc) => { doc.timetable.periods[0].end = '07:00'; });
+    const { errors } = runChecks(dir, { snapshot: true, staleSnapshot: true });
+    assert.equal(errors.length, 1, errorsText(errors));
+    assert.match(errors[0], /schools\/demo\/school\.json：第 1 节 end/);
   });
 });
 
@@ -1957,11 +2100,10 @@ describe('快照时间、原文切取与命令行入口', () => {
 describe('快照 sources 的正文', () => {
   const readSource = (...parts) => JSON.parse(readFileSync(join(REPO_ROOT, 'presets', ...parts), 'utf8'));
   const committedSnapshot = () => {
-    const { version } = JSON.parse(readFileSync(join(REPO_ROOT, 'version.json'), 'utf8'));
-    return JSON.parse(readFileSync(join(REPO_ROOT, 'snapshot', `presets-${version}.json`), 'utf8'));
+    return JSON.parse(readFileSync(join(REPO_ROOT, 'snapshot', `presets-${REPO_VERSION}.json`), 'utf8'));
   };
 
-  test('已提交快照的作息正文与 school.json 的 timetable 深度相等，id / path / sha256 仍在', () => {
+  test('已提交快照的作息正文与 school.json 的 timetable 深度相等，id / path / sha256 仍在', COMMITTED, () => {
     const { timetables } = committedSnapshot().sources;
     const dirNames = listDirs(join(REPO_ROOT, 'presets', 'schools'));
     assert.equal(timetables.length, dirNames.length);
@@ -1976,7 +2118,7 @@ describe('快照 sources 的正文', () => {
     }
   });
 
-  test('已提交快照的系统正文与 system.json 一致，id / path / sha256 仍在', () => {
+  test('已提交快照的系统正文与 system.json 一致，id / path / sha256 仍在', COMMITTED, () => {
     const { systems } = committedSnapshot().sources;
     const ids = listDirs(join(REPO_ROOT, 'presets', 'systems'));
     assert.equal(systems.length, ids.length);
@@ -1997,7 +2139,7 @@ describe('快照 sources 的正文', () => {
     }
   });
 
-  test('已提交快照的放假安排与源文件深度相等，含 2026 与 2027 年', () => {
+  test('已提交快照的放假安排与源文件深度相等，含 2026 与 2027 年', COMMITTED, () => {
     const { holidays } = committedSnapshot().sources;
     const names = readdirSync(join(REPO_ROOT, 'presets', 'holidays')).sort();
     assert.deepEqual(holidays, names.map((name) => readSource('holidays', name)));
